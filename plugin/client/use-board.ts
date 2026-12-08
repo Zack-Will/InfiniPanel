@@ -1,8 +1,10 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
+import { boardEventsSub, type BoardEvent } from "../shared/contracts";
 import {
   boardGetRpc,
+  boardRevertBatchRpc,
   boardRevertRpc,
   boardSaveRpc,
   snapshotRpc,
@@ -12,30 +14,36 @@ import {
   type StoredBoard,
 } from "../shared/model";
 
-const POLL_MS = 4000;
+const POLL_FALLBACK_MS = 4000;
+const POLL_LIVE_SAFETY_MS = 15000;
 
 export interface BoardState {
   board: Board | null;
   snapshot: Snapshot | null;
   error: string | null;
   saving: boolean;
+  /** `"live"` when server push subscription is connected; `"polling"` on fallback. */
+  connectionState: "live" | "polling";
   /** Apply a change locally and save it. A `label` logs it on the server so it can be undone. */
   update(change: (board: Board) => Board, label?: string): void;
   /** Undo this client's most recent labelled change. */
   undo(): void;
   undoLabel: string | null;
-  /** Revert any logged change (used for agent edits and history log). */
+  /** Revert any single logged change. */
   revert(logId: string): void;
+  /** Revert an entire grouped batch of agent edits. */
+  revertBatch(batchId: string): void;
   /** Agent edits that arrived since the board was opened, newest last. */
   agentChanges: LogEntry[];
   dismissAgentChange(logId: string): void;
   refresh(): void;
 }
 
-export function useBoard(projectId: string): BoardState {
+export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent) => void): BoardState {
   const getBoard = useRpc(boardGetRpc);
   const saveBoard = useRpc(boardSaveRpc);
   const revertBoard = useRpc(boardRevertRpc);
+  const revertBatchRpc = useRpc(boardRevertBatchRpc);
   const getSnapshot = useRpc(snapshotRpc);
 
   const [stored, setStored] = useState<StoredBoard | null>(null);
@@ -51,15 +59,32 @@ export function useBoard(projectId: string): BoardState {
   const localVersion = useRef(0);
   const dropped = useRef(0);
   const seenLog = useRef<Set<string>>(new Set());
+  const onEventRef = useRef(onRealtimeEvent);
+  onEventRef.current = onRealtimeEvent;
 
   const fail = (e: unknown) => setError(String(e instanceof Error ? e.message : e));
 
-  /** Adopt a server copy; surface agent log entries this client has not seen. */
+  /** Adopt a server copy; surface agent log entries (deduped per batchId) this client has not seen. */
   const adopt = useCallback((next: StoredBoard) => {
     const fresh = next.board.log.filter((l) => !seenLog.current.has(l.id));
     for (const l of next.board.log) seenLog.current.add(l.id);
     const fromAgents = fresh.filter((l) => l.actor.startsWith("agent:"));
-    if (fromAgents.length && storedRef.current) setAgentChanges((list) => [...list, ...fromAgents].slice(-5));
+    if (fromAgents.length && storedRef.current) {
+      setAgentChanges((list) => {
+        const merged = [...list];
+        for (const entry of fromAgents) {
+          if (entry.batchId) {
+            const idx = merged.findIndex((x) => x.batchId === entry.batchId);
+            if (idx >= 0) {
+              merged[idx] = entry;
+              continue;
+            }
+          }
+          merged.push(entry);
+        }
+        return merged.slice(-5);
+      });
+    }
     storedRef.current = next;
     setStored(next);
   }, []);
@@ -73,6 +98,7 @@ export function useBoard(projectId: string): BoardState {
     setError(null);
     setUndoStack([]);
     setAgentChanges([]);
+    if (!projectId) return undefined;
     getBoard({ projectId })
       .then((s) => alive && adopt(s))
       .catch((e: unknown) => alive && fail(e));
@@ -82,11 +108,11 @@ export function useBoard(projectId: string): BoardState {
   }, [projectId, getBoard, adopt]);
 
   const pull = useCallback(async () => {
+    if (!projectId) return;
     try {
       const s = await getSnapshot({ projectId, includeArchived: true });
       setSnapshot(s);
       setError(null);
-      // Someone else (another device, an agent) changed the board: fetch it when we have nothing in flight.
       const current = storedRef.current;
       if (current && s.boardRevision > current.revision && pendingSaves.current === 0) {
         adopt(await getBoard({ projectId }));
@@ -96,14 +122,52 @@ export function useBoard(projectId: string): BoardState {
     }
   }, [projectId, getSnapshot, getBoard, adopt]);
 
+  // Coalesce bursts of server push events into one swift refresh.
+  const eventTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
+    return () => {
+      if (eventTimer.current) clearTimeout(eventTimer.current);
+    };
+  }, []);
+
+  const handleServerEvent = useCallback(
+    (event: BoardEvent) => {
+      if (!projectId || event.projectId !== projectId) return;
+      onEventRef.current?.(event);
+      if (event.kind === "board" && pendingSaves.current === 0) {
+        const current = storedRef.current;
+        if (!current || (event.revision ?? Infinity) > current.revision) {
+          void getBoard({ projectId })
+            .then((s) => {
+              if (pendingSaves.current === 0) adopt(s);
+            })
+            .catch(() => undefined);
+        }
+      }
+      if (event.kind === "board" || event.kind === "snapshot") {
+        if (eventTimer.current) clearTimeout(eventTimer.current);
+        eventTimer.current = setTimeout(() => {
+          eventTimer.current = null;
+          void pull();
+        }, 120);
+      }
+    },
+    [projectId, getBoard, adopt, pull],
+  );
+
+  const subState = useSubscription(boardEventsSub, { projectId }, handleServerEvent);
+  const connectionState: "live" | "polling" = subState.status === "live" ? "live" : "polling";
+
+  useEffect(() => {
+    if (!projectId) return undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let active = AppState.currentState === "active";
     let stopped = false;
+    const interval = connectionState === "live" ? POLL_LIVE_SAFETY_MS : POLL_FALLBACK_MS;
     const loop = async () => {
       if (stopped) return;
       if (active) await pull();
-      if (!stopped) timer = setTimeout(loop, POLL_MS);
+      if (!stopped) timer = setTimeout(loop, interval);
     };
     void loop();
     const sub = AppState.addEventListener("change", (state) => {
@@ -115,7 +179,7 @@ export function useBoard(projectId: string): BoardState {
       if (timer) clearTimeout(timer);
       sub.remove();
     };
-  }, [pull]);
+  }, [projectId, pull, connectionState]);
 
   const persist = useCallback(
     (next: Board, label: string | null) => {
@@ -129,7 +193,6 @@ export function useBoard(projectId: string): BoardState {
           const result = await saveBoard({ projectId, baseRevision: base.revision, board: next, label });
           const latest = storedRef.current;
           if (result.status === "conflict") {
-            // Another writer saved first: its version wins and pending local edits are dropped.
             dropped.current = localVersion.current;
             adopt(result.stored);
             setError("画布已在别处更新，已载入最新版本");
@@ -193,6 +256,29 @@ export function useBoard(projectId: string): BoardState {
     [projectId, revertBoard, adopt],
   );
 
+  const revertBatch = useCallback(
+    (batchId: string) => {
+      pendingSaves.current++;
+      setIsSaving(true);
+      saving.current = saving.current.then(async () => {
+        try {
+          adopt(await revertBatchRpc({ projectId, batchId }));
+          setError(null);
+        } catch (e) {
+          fail(e);
+        } finally {
+          pendingSaves.current--;
+          if (pendingSaves.current <= 0) {
+            pendingSaves.current = 0;
+            setIsSaving(false);
+          }
+        }
+      });
+      setAgentChanges((list) => list.filter((l) => l.batchId !== batchId));
+    },
+    [projectId, revertBatchRpc, adopt],
+  );
+
   const undoRef = useRef<LogEntry[]>([]);
   undoRef.current = undoStack;
   const undo = useCallback(() => {
@@ -207,10 +293,12 @@ export function useBoard(projectId: string): BoardState {
     snapshot,
     error,
     saving: isSaving,
+    connectionState,
     update,
     undo,
     undoLabel: undoStack.at(-1)?.label ?? null,
     revert,
+    revertBatch,
     agentChanges,
     dismissAgentChange: (logId) => setAgentChanges((list) => list.filter((l) => l.id !== logId)),
     refresh: () => void pull(),

@@ -63,6 +63,11 @@ export function makeFake() {
       return { status: "idle", lastMessage: runReplies.shift() ?? '{"findings":[]}' };
     },
     send: async (text: string) => { calls.push({ op: "send", args: { id, text } }); },
+    respondToPermission: async (options: Parameters<ReturnType<PaseoApi["agents"]["ref"]>["respondToPermission"]>[0]) => {
+      const agent = agents.find((a) => a.id === id)!;
+      calls.push({ op: "respondToPermission", args: { id, ...options } });
+      agent.pendingPermissions = agent.pendingPermissions?.filter((request) => (request as { id: string }).id !== options.requestId);
+    },
     archive: async () => {
       const a = agents.find((x) => x.id === id)!;
       a.archivedAt = now();

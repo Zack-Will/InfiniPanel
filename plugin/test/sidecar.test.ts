@@ -8,6 +8,7 @@ import { listInbox, runInboxAction } from "../server/inbox";
 import { registerOrchestration } from "../server/orchestration";
 import { createSidecar, listSidecarReports, type SidecarExecutor } from "../server/sidecar";
 import { getOrCreateBoard, mutateBoard, pluginDataDir, readStoredBoard } from "../server/store";
+import { subscribeProjectEvents } from "../server/events";
 import { effectiveProjectOrchestration, LABELS, OrchestrationSettingsSchema, type SidecarOverride } from "../shared/orchestration";
 import { makeFake, PROJECT } from "./orchestration-fake";
 
@@ -90,6 +91,8 @@ async function main() {
     return { ok: true, body: null };
   }) as typeof fetch;
   const sidecar = createSidecar(effective, { clock, execute, post });
+  let sidecarEvents = 0;
+  const unsubscribe = subscribeProjectEvents(projectId, ({ kind }) => { if (kind === "sidecar") sidecarEvents++; });
   try {
     await getOrCreateBoard(projectId, async () => []);
     await mutateBoard(projectId, "user", "Topic", (board) => ({
@@ -98,11 +101,13 @@ async function main() {
     sidecar.activity(api, projectId, (await effective()).sidecar, undefined);
     assert.equal(clock.tasks.size, 0, "manual mode never schedules");
     assert.equal((await sidecar.runSidecarNow(api, projectId)).accepted, true);
+    assert.equal(sidecarEvents, 1, "run start is pushed");
     const duplicate = await sidecar.runSidecarNow(api, projectId);
     assert.equal(duplicate.accepted, false);
     const first = (await sidecar.waitForRun(projectId))!;
     assert.equal(first.id, duplicate.runId);
     assert.equal(first.status, "completed");
+    assert.equal(sidecarEvents, 2, "run completion is pushed after persistence");
     assert.equal(first.inspectedAgents, 1);
     assert.equal(first.findings.length, 1);
     assert.match(prompt, /TODOS=\[\].*TIMELINES=.*find pending work.*SINCE=2026-11-07T22:00:00.000Z.*BOARD=/s);
@@ -160,8 +165,10 @@ async function main() {
     assert.equal((await listInbox(api, projectId)).items.filter((entry) => entry.kind === "sidecar_finding").length, 1);
 
     invalid = true;
+    const beforeFailure = sidecarEvents;
     await sidecar.runSidecarNow(api, projectId);
     assert.equal((await sidecar.waitForRun(projectId))!.status, "failed");
+    assert.equal(sidecarEvents, beforeFailure + 2, "failed runs push start and terminal state");
     const status = await sidecar.getSidecarStatus(projectId, await effective());
     assert.equal(status.state, "error");
     assert.match(status.lastError!, /JSON/);
@@ -286,6 +293,7 @@ async function main() {
     assert.equal(hooks.size, 0);
     assert.equal(onSettings, undefined);
   } finally {
+    unsubscribe();
     sidecar.dispose();
     await rm(home, { recursive: true, force: true });
   }

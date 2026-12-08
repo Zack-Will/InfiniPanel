@@ -256,3 +256,11 @@ export const TOOL_LEVELS = {
   agent_archive: "L3",
 } as const satisfies Record<string, Level>;
 export type CanvasToolName = keyof typeof TOOL_LEVELS;
+
+/** Scoped card tools injected into Main / Sub agents when role policies allow workspace card editing. */
+export const WORKER_TOOL_NAMES = [
+  "workspace_cards_read",
+  "workspace_card_create",
+  "workspace_card_update",
+] as const;
+export type WorkerToolName = (typeof WORKER_TOOL_NAMES)[number];

@@ -44,6 +44,21 @@ async function main() {
   const prefs = await store.updatePrefs({ view: { projectId: "prj_x", view: { x: 1, y: 2, scale: 0.8 } } });
   assert.equal(prefs.lastProjectId, "prj_x");
   assert.equal(prefs.views.prj_x.scale, 0.8);
+
+  // Path-based directory project IDs (e.g. `/home/zack`) store safely under hashed flat keys
+  const pathId = "/home/zack";
+  assert.equal(await store.hasStoredBoard(pathId), false);
+  const pathBoard = await store.getOrCreateBoard(pathId, async () => ["w_home"]);
+  assert.equal(pathBoard.board.projectId, pathId);
+  assert.equal(await store.hasStoredBoard(pathId), true);
+  assert.match(store.projectStorageKey(pathId), /^p_[0-9a-f]{32}$/);
+  const pathMutated = await store.mutateBoard(pathId, "user", "编辑目录项目", (b) => ({ ...b, showArchived: true }));
+  const pathReverted = await store.revertBoard(pathId, pathMutated.board.log.at(-1)!.id);
+  assert.equal(pathReverted.board.showArchived, false);
+  const allIds = await store.listBoardProjectIds();
+  assert.ok(allIds.includes(pathId), "listBoardProjectIds returns real projectId for hashed board files");
+  assert.ok(allIds.includes("prj_x"));
+  await assert.rejects(() => store.getOrCreateBoard("", async () => []), /Invalid project id/);
   console.log("store tests passed");
 }
 main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

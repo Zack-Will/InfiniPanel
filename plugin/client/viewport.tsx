@@ -20,9 +20,12 @@ import {
   type PanResponderGestureState,
 } from "react-native";
 import type { Point } from "../shared/model";
+import type { Rect } from "./layout";
+import { withAlpha } from "./theme-tokens";
 import { attachWheelListener, dotGridStyle, webCursor } from "./web";
 
 export type ZoomLevel = "far" | "mid" | "near";
+export type CanvasToolMode = "pan" | "select";
 
 export const MIN_SCALE = 0.18;
 /** World size in canvas units. Positions are kept non-negative so Android hit-testing reaches every element. */
@@ -55,6 +58,10 @@ interface ViewportApi {
 
 const ViewportContext = createContext<ViewportApi | null>(null);
 
+export function useViewportApi(): ViewportApi | null {
+  return useContext(ViewportContext);
+}
+
 export function useRegionDragOffset(workspaceId: string | null): Animated.ValueXY | null {
   const viewport = useContext(ViewportContext);
   if (!viewport || !workspaceId) return null;
@@ -65,9 +72,9 @@ export interface ViewportHandle {
   setView(view: ViewState): void;
   getView(): ViewState;
   /** Fit a world rect into the viewport. Deferred until measured. */
-  fit(rect: { x: number; y: number; w: number; h: number }): void;
+  fit(rect: Rect): void;
   /** Center and comfortably zoom onto a specific rect (e.g. jump from Outline/Search/Inbox). */
-  focusRect(rect: { x: number; y: number; w: number; h: number }, maxScale?: number): void;
+  focusRect(rect: Rect, maxScale?: number): void;
   /** Zoom around viewport center by a relative factor. */
   zoomBy(factor: number): void;
   /** Zoom around viewport center to an absolute scale (e.g. 1.0). */
@@ -84,12 +91,16 @@ interface Props {
   children: ReactNode;
   background: string;
   dotColor?: string;
+  accentColor?: string;
+  toolMode?: CanvasToolMode;
   onZoomLevel(level: ZoomLevel): void;
   onScale?(scale: number): void;
   /** Called after a gesture changes the view (debounce persistence on caller side). */
   onViewChange?(view: ViewState): void;
   /** Called when the user clicks/taps empty canvas background without dragging. */
   onBackgroundTap?(): void;
+  /** Called when a marquee drag finishes in select mode (or Shift+drag on web). */
+  onMarqueeSelect?(worldRect: Rect): void;
 }
 
 function clampScale(s: number) {
@@ -102,7 +113,18 @@ function distance(touches: readonly { pageX: number; pageY: number }[]) {
 }
 
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { children, background, dotColor, onZoomLevel, onScale, onViewChange, onBackgroundTap },
+  {
+    children,
+    background,
+    dotColor,
+    accentColor = "#7aa2f7",
+    toolMode = "pan",
+    onZoomLevel,
+    onScale,
+    onViewChange,
+    onBackgroundTap,
+    onMarqueeSelect,
+  },
   handle,
 ) {
   const tx = useRef(new Animated.Value(40)).current;
@@ -117,11 +139,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const level = useRef<ZoomLevel>(zoomLevelOf(0.85));
   const elementActive = useRef(false);
   const measured = useRef(false);
-  const pendingFit = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const pendingFit = useRef<Rect | null>(null);
   const [panning, setPanning] = useState(false);
+  const [marquee, setMarquee] = useState<Rect | null>(null);
 
+  const toolModeRef = useRef<CanvasToolMode>(toolMode);
+  toolModeRef.current = toolMode;
   const onBackgroundTapRef = useRef(onBackgroundTap);
   onBackgroundTapRef.current = onBackgroundTap;
+  const onMarqueeRef = useRef(onMarqueeSelect);
+  onMarqueeRef.current = onMarqueeSelect;
 
   const regionOffsets = useRef(new Map<string, Animated.ValueXY>());
   const regionDragOffset = useCallback((workspaceId: string) => {
@@ -139,14 +166,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     };
   }, []);
 
-  const scheduleGridUpdate = useCallback((next: ViewState) => {
+  const scheduleGridUpdate = useCallback(() => {
     if (Platform.OS !== "web" || !dotColor) return;
     if (gridFrame.current) return;
     gridFrame.current = setTimeout(() => {
       gridFrame.current = null;
       setGridView({ ...view.current });
     }, 16);
-    void next;
   }, [dotColor]);
 
   const apply = useCallback(
@@ -155,7 +181,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       tx.setValue(next.x);
       ty.setValue(next.y);
       sc.setValue(next.scale);
-      scheduleGridUpdate(next);
+      scheduleGridUpdate();
       const nextLevel = zoomLevelOf(next.scale);
       if (nextLevel !== level.current) {
         level.current = nextLevel;
@@ -168,7 +194,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   );
 
   const fitNow = useCallback(
-    (rect: { x: number; y: number; w: number; h: number }, maxScale = 1, minReadable = 0.5) => {
+    (rect: Rect, maxScale = 1, minReadable = 0.5) => {
       const padTop = 84;
       const padX = 56;
       const padBottom = 72;
@@ -240,8 +266,19 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     [apply, regionDragOffset],
   );
 
-  // Background gesture: one finger / left drag pans, two fingers pinch, tap clears selection.
-  const gesture = useRef({ startX: 0, startY: 0, pinchDist: 0, pinchScale: 1, moved: false });
+  // Background gesture: pan / pinch, or marquee selection in select mode (or Shift+drag on web).
+  const gesture = useRef({
+    startX: 0,
+    startY: 0,
+    pinchDist: 0,
+    pinchScale: 1,
+    moved: false,
+    selecting: false,
+    anchorX: 0,
+    anchorY: 0,
+    lastBox: null as Rect | null,
+  });
+
   const responder = useMemo(
     () =>
       PanResponder.create({
@@ -249,15 +286,46 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         onMoveShouldSetPanResponderCapture: (e: GestureResponderEvent, g: PanResponderGestureState) =>
           !elementActive.current &&
           (e.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
-        onPanResponderGrant: () => {
-          gesture.current = { startX: view.current.x, startY: view.current.y, pinchDist: 0, pinchScale: view.current.scale, moved: false };
-          setPanning(true);
+        onPanResponderGrant: (e) => {
+          const shiftHeld = Boolean((e.nativeEvent as unknown as { shiftKey?: boolean }).shiftKey);
+          const selecting = (toolModeRef.current === "select" || shiftHeld) && e.nativeEvent.touches.length <= 1;
+          const sx = e.nativeEvent.pageX - origin.current.x;
+          const sy = e.nativeEvent.pageY - origin.current.y;
+          gesture.current = {
+            startX: view.current.x,
+            startY: view.current.y,
+            pinchDist: 0,
+            pinchScale: view.current.scale,
+            moved: false,
+            selecting,
+            anchorX: sx,
+            anchorY: sy,
+            lastBox: null,
+          };
+          if (!selecting) setPanning(true);
         },
         onPanResponderMove: (e, g) => {
           const touches = e.nativeEvent.touches;
           if (Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP) gesture.current.moved = true;
+
+          if (gesture.current.selecting && touches.length <= 1) {
+            const curX = e.nativeEvent.pageX - origin.current.x;
+            const curY = e.nativeEvent.pageY - origin.current.y;
+            const box: Rect = {
+              x: Math.min(gesture.current.anchorX, curX),
+              y: Math.min(gesture.current.anchorY, curY),
+              w: Math.abs(curX - gesture.current.anchorX),
+              h: Math.abs(curY - gesture.current.anchorY),
+            };
+            gesture.current.lastBox = box;
+            setMarquee(box);
+            return;
+          }
+
           if (touches.length >= 2) {
             gesture.current.moved = true;
+            gesture.current.selecting = false;
+            setMarquee(null);
             const d = distance(touches);
             const midX = (touches[0].pageX + touches[1].pageX) / 2 - origin.current.x;
             const midY = (touches[0].pageY + touches[1].pageY) / 2 - origin.current.y;
@@ -279,12 +347,30 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         },
         onPanResponderRelease: () => {
           setPanning(false);
-          if (!gesture.current.moved) onBackgroundTapRef.current?.();
+          const box = gesture.current.lastBox;
+          const wasSelecting = gesture.current.selecting;
+          setMarquee(null);
+          gesture.current.lastBox = null;
+          gesture.current.selecting = false;
+          if (wasSelecting && box && (box.w > 8 || box.h > 8)) {
+            const v = view.current;
+            onMarqueeRef.current?.({
+              x: (box.x - v.x) / v.scale,
+              y: (box.y - v.y) / v.scale,
+              w: box.w / v.scale,
+              h: box.h / v.scale,
+            });
+          } else if (!gesture.current.moved) {
+            onBackgroundTapRef.current?.();
+          }
         },
         onPanResponderTerminate: () => {
           setPanning(false);
+          setMarquee(null);
+          gesture.current.lastBox = null;
+          gesture.current.selecting = false;
         },
-        onPanResponderTerminationRequest: () => true,
+        onPanResponderTerminationRequest: () => !gesture.current.selecting,
       }),
     [apply, zoomAt],
   );
@@ -321,7 +407,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         style={[
           { flex: 1, overflow: "hidden", backgroundColor: background },
           bgDotStyle,
-          webCursor(panning ? "grabbing" : "grab"),
+          webCursor(toolMode === "select" ? "crosshair" : panning ? "grabbing" : "grab"),
         ]}
         {...responder.panHandlers}
       >
@@ -339,6 +425,25 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         >
           {children}
         </Animated.View>
+
+        {/* Marquee selection overlay in viewport screen coordinates */}
+        {marquee ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              left: marquee.x,
+              top: marquee.y,
+              width: marquee.w,
+              height: marquee.h,
+              borderRadius: 6,
+              borderWidth: 1.5,
+              borderColor: accentColor,
+              backgroundColor: withAlpha(accentColor, 0.14),
+              zIndex: 90,
+            }}
+          />
+        ) : null}
       </View>
     </ViewportContext.Provider>
   );
@@ -347,7 +452,6 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
 /**
  * Makes an element draggable in world units. On web a drag starts after a small move; on touch
  * devices it needs a long press, and a quick swipe pans the canvas instead.
- * Pass `sharedOffset` to mirror the live translation into another view (e.g. a region's anchored cards).
  */
 export function useDraggable(options: {
   enabled: boolean;

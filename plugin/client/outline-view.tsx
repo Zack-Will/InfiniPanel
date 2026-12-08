@@ -8,6 +8,8 @@ import type { MasterStatus } from "../shared/orchestration";
 import { Dot } from "./agent-card";
 import { ago, attentionText, modelLabel } from "./format";
 import { agentTone, BUCKET_LABEL, buildTrees, workspaceTone, type CanvasLayout, type Rect, type RegionLayout } from "./layout";
+import { ModelIcon } from "./model-icon";
+import { NoteMarkdown } from "./note-markdown";
 import { CARD_KIND_META, cardSwatch, withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
 
@@ -38,6 +40,8 @@ export function OutlineView({
   onLocateRect,
   onQuickAddCard,
   onQuickDispatch,
+  expandedArchivedWs,
+  onToggleArchivedSessions,
 }: {
   theme: PluginTheme;
   compact: boolean;
@@ -54,6 +58,8 @@ export function OutlineView({
   onLocateRect(rect: Rect, selectCardId?: string): void;
   onQuickAddCard(workspaceId: string | null): void;
   onQuickDispatch(workspaceId?: string): void;
+  expandedArchivedWs?: ReadonlySet<string>;
+  onToggleArchivedSessions?(workspaceId: string): void;
 }) {
   const c = theme.colors;
   const [query, setQuery] = useState("");
@@ -70,14 +76,16 @@ export function OutlineView({
   }, [board.cards]);
 
   const agentsByWs = useMemo(() => {
+    const archivedWs = new Set(snapshot.workspaces.filter((w) => w.archived).map((w) => w.id));
     const map = new Map<string, AgentView[]>();
     for (const a of snapshot.agents) {
       if (!a.workspaceId) continue;
-      if (!board.showArchived && a.archivedAt) continue;
+      const showArchivedHere = archivedWs.has(a.workspaceId) || Boolean(expandedArchivedWs?.has(a.workspaceId));
+      if (!showArchivedHere && a.archivedAt) continue;
       map.set(a.workspaceId, [...(map.get(a.workspaceId) ?? []), a]);
     }
     return map;
-  }, [snapshot.agents, board.showArchived]);
+  }, [snapshot.agents, snapshot.workspaces, expandedArchivedWs]);
 
   const regions = useMemo(() => {
     return layout.regions.filter((r) => {
@@ -138,9 +146,12 @@ export function OutlineView({
             <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 11, fontWeight: "600" }}>{attn}</Text>
           ) : null}
           {!compact ? (
-            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, maxWidth: 140 }}>
-              {modelLabel(agent)}
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: 165 }}>
+              <ModelIcon model={agent.model} provider={agent.provider} size={12} color={c.foregroundMuted} />
+              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, flexShrink: 1 }}>
+                {modelLabel(agent)}
+              </Text>
+            </View>
           ) : null}
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(agent.updatedAt)}</Text>
         </Pressable>,
@@ -306,6 +317,25 @@ export function OutlineView({
                   {ws.name}
                 </Text>
                 <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{ws.archived ? "已归档" : BUCKET_LABEL[ws.status]}</Text>
+                {!ws.archived && region.archivedCount > 0 && onToggleArchivedSessions ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => onToggleArchivedSessions(ws.id)}
+                    style={[
+                      {
+                        paddingHorizontal: 7,
+                        paddingVertical: 3,
+                        borderRadius: 6,
+                        backgroundColor: region.showingArchived ? withAlpha(c.accent, 0.14) : c.surface2,
+                      },
+                      webCursor("pointer"),
+                    ]}
+                  >
+                    <Text style={{ color: region.showingArchived ? c.accent : c.foregroundMuted, fontSize: 11 }}>
+                      {region.showingArchived ? `收起 ${region.archivedCount} 归档` : `+${region.hiddenArchived} 归档`}
+                    </Text>
+                  </Pressable>
+                ) : null}
                 {ws.diffStat && (ws.diffStat.additions > 0 || ws.diffStat.deletions > 0) ? (
                   <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
                     +{ws.diffStat.additions} −{ws.diffStat.deletions}
@@ -363,6 +393,45 @@ function OutlineCardRow({
   const c = theme.colors;
   const sw = cardSwatch(theme, card.color, card.kind);
   const meta = CARD_KIND_META[card.kind] ?? CARD_KIND_META.note;
+
+  if (card.kind === "note") {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => onEditCard(card.id)}
+        style={[
+          {
+            gap: 5,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: sw.border,
+            backgroundColor: sw.bg,
+          },
+          webCursor("pointer"),
+        ]}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name={meta.icon} size={13} color={sw.strip} />
+          {card.title ? (
+            <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flex: 1 }}>
+              {card.title}
+            </Text>
+          ) : (
+            <View style={{ flex: 1 }} />
+          )}
+          <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
+        </View>
+        {card.text.trim() ? (
+          <NoteMarkdown theme={theme} text={card.text} accentColor={sw.strip} compact />
+        ) : (
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>（空便签）</Text>
+        )}
+      </Pressable>
+    );
+  }
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -478,9 +547,12 @@ export function CompactFocusView({
             <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", flex: 1 }}>{agent.title ?? "未命名 agent"}</Text>
             {attn ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "600" }}>{attn}</Text> : null}
           </View>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-            {modelLabel(agent)} · {ago(agent.updatedAt)}
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            <ModelIcon model={agent.model} provider={agent.provider} size={12} color={c.foregroundMuted} />
+            <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flex: 1 }}>
+              {modelLabel(agent)} · {ago(agent.updatedAt)}
+            </Text>
+          </View>
         </Pressable>
         {kids.length > 0 ? (
           <View style={{ marginLeft: 14, borderLeftWidth: 1.5, borderLeftColor: c.border, paddingLeft: 10, gap: 6 }}>

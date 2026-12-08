@@ -1,9 +1,8 @@
 /// <reference types="node" />
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { access } from "node:fs/promises";
-import { join } from "node:path";
 import {
   boardGetRpc,
+  boardRevertBatchRpc,
   boardRevertRpc,
   boardSaveRpc,
   prefsGetRpc,
@@ -15,16 +14,7 @@ import {
 import { createWorkspaceRegion } from "./server/actions";
 import { registerOrchestration } from "./server/orchestration";
 import { buildSnapshot, listProjects, listWorkspaces, toProjectView } from "./server/snapshot";
-import { getOrCreateBoard, pluginDataDir, readPrefs, revertBoard, saveBoard, updatePrefs } from "./server/store";
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { getOrCreateBoard, hasStoredBoard, readPrefs, revertBatch, revertBoard, saveBoard, updatePrefs } from "./server/store";
 
 export default function contribute(server: PluginServerContext) {
   const stopOrchestration = registerOrchestration(server);
@@ -37,7 +27,7 @@ export default function contribute(server: PluginServerContext) {
       projects.map(async (p) => ({
         ...toProjectView(p),
         workspaceCount: counts.get(p.projectId) ?? 0,
-        hasBoard: await exists(join(pluginDataDir(), "boards", `${p.projectId}.json`)),
+        hasBoard: await hasStoredBoard(p.projectId),
       })),
     );
     return { projects: rows };
@@ -52,6 +42,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(boardSaveRpc, ({ projectId, baseRevision, board, label }) => saveBoard(projectId, baseRevision, board, label));
   server.handle(boardRevertRpc, ({ projectId, logId }) => revertBoard(projectId, logId));
+  server.handle(boardRevertBatchRpc, ({ projectId, batchId }) => revertBatch(projectId, batchId));
 
   server.handle(prefsGetRpc, () => readPrefs());
   server.handle(prefsSetRpc, (patch) => updatePrefs(patch));

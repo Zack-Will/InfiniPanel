@@ -2,10 +2,11 @@ import { createHash } from "node:crypto";
 import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
 import { InboxItemSchema, type InboxItem } from "../shared/contracts";
-import type { Board, Card } from "../shared/model";
+import type { Board, Card, LogEntry } from "../shared/model";
+import { emitProjectEvent } from "./events";
 import { findLiveMaster } from "./master";
 import { buildSnapshot } from "./snapshot";
-import { mutateBoard, projectDocument, readStoredBoard, revertBoard } from "./store";
+import { mutateBoard, projectDocument, readStoredBoard, revertBatch, revertBoard } from "./store";
 import { defaultCardPos } from "./tools/canvas";
 
 const ITEM_LIMIT = 300;
@@ -26,15 +27,20 @@ function appendIds(previous: string[], ids: string[]): string[] {
 }
 
 /** Report and Master producers use stable IDs so retransmission preserves unread state. */
-export function publishInboxItems(projectId: string, items: InboxItem[]): Promise<void> {
-  if (!items.length) return Promise.resolve();
-  return inboxDocument(projectId).update((state) => {
+export async function publishInboxItems(projectId: string, items: InboxItem[]): Promise<void> {
+  if (!items.length) return;
+  const changed = await inboxDocument(projectId).update((state) => {
     const merged = new Map(state.items.map((item) => [item.id, item]));
     for (const item of items) {
       if (!merged.has(item.id)) merged.set(item.id, InboxItemSchema.parse(item));
     }
-    state.items = [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, ITEM_LIMIT);
+    if (merged.size === state.items.length) return false;
+    const next = [...merged.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, ITEM_LIMIT);
+    const changed = next.some((item, index) => item !== state.items[index]);
+    state.items = next;
+    return changed;
   });
+  if (changed) emitProjectEvent(projectId, "inbox");
 }
 
 async function collectInbox(paseo: PaseoApi, projectId: string, state: InboxState): Promise<InboxItem[]> {
@@ -54,22 +60,29 @@ async function collectInbox(paseo: PaseoApi, projectId: string, state: InboxStat
     const name = agent.title ?? "未命名 agent";
 
     if (agent.pendingPermissions > 0 || (agent.requiresAttention && agent.attentionReason === "permission")) {
-      const requests = agent.pendingPermissionIds?.length
-        ? createHash("sha256").update(JSON.stringify([...agent.pendingPermissionIds].sort())).digest("hex").slice(0, 24)
-        : agent.updatedAt;
-      const id = `perm:${agent.id}:${requests}`;
-      if (!dismissed.has(id)) {
+      const requests = agent.pendingPermissionDetails?.length ? agent.pendingPermissionDetails : [null];
+      for (const request of requests) {
+        const ids = request ? [request.id] : agent.pendingPermissionIds;
+        const key = ids?.length
+          ? createHash("sha256").update(JSON.stringify([...ids].sort())).digest("hex").slice(0, 24)
+          : agent.updatedAt;
+        const id = `perm:${agent.id}:${key}`;
+        if (dismissed.has(id)) continue;
+        const detail = request
+          ? `${name}：${request.title || request.name}${request.description ? ` · ${request.description}` : ""}`
+          : `${name}${agent.pendingPermissions > 0 ? ` 有 ${agent.pendingPermissions} 项待审批` : ""}`;
         items.push({
           id,
           kind: "permission_required",
           title: `${workspaceLabel}：等待权限确认`,
-          detail: `${name}${agent.pendingPermissions > 0 ? ` 有 ${agent.pendingPermissions} 项待审批` : ""}`,
+          detail,
           createdAt: agent.updatedAt,
           read: reads.has(id),
           workspaceId: agent.workspaceId,
           agentId: agent.id,
           cardId: null,
           logId: null,
+          ...(request ? { permissionRequestId: request.id, permissionActions: request.actions } : {}),
           actions: ["open_agent", "locate", "dismiss"],
         });
       }
@@ -112,7 +125,17 @@ async function collectInbox(paseo: PaseoApi, projectId: string, state: InboxStat
 
   // 2. Recent agent-authored board changes
   if (stored) {
-    const recentAgentLogs = stored.board.log.filter((l) => l.actor.startsWith("agent:")).slice(-12);
+    const recentAgentLogs: LogEntry[] = [];
+    const batches = new Set<string>();
+    for (const entry of [...stored.board.log].reverse()) {
+      if (!entry.actor.startsWith("agent:")) continue;
+      if (entry.batchId) {
+        if (batches.has(entry.batchId)) continue;
+        batches.add(entry.batchId);
+      }
+      recentAgentLogs.push(entry);
+      if (recentAgentLogs.length === 12) break;
+    }
     for (const entry of recentAgentLogs) {
       const id = `log:${entry.id}`;
       if (dismissed.has(id)) continue;
@@ -122,13 +145,14 @@ async function collectInbox(paseo: PaseoApi, projectId: string, state: InboxStat
         id,
         kind: "board_change",
         title: `${actorLabel} 修改了画布`,
-        detail: entry.label,
+        detail: (entry.batchCount ?? 0) > 1 ? `共 ${entry.batchCount} 处变更 · ${entry.label}` : entry.label,
         createdAt: entry.at,
         read: reads.has(id),
         workspaceId: null,
         agentId: actorId,
         cardId: null,
         logId: entry.id,
+        ...(entry.batchId ? { batchId: entry.batchId, batchCount: entry.batchCount } : {}),
         actions: ["revert", "dismiss"],
       });
     }
@@ -148,19 +172,24 @@ export async function listInbox(
   return { items: includeRead ? items : unread, unreadCount: unread.length, implemented: true };
 }
 
-export function markInboxRead(
+export async function markInboxRead(
   paseo: PaseoApi,
   projectId: string,
   itemIds: "all" | string[],
 ): Promise<{ unreadCount: number }> {
-  return inboxDocument(projectId).update(async (state) => {
+  const { unreadCount, changed } = await inboxDocument(projectId).update(async (state) => {
     const current = await collectInbox(paseo, projectId, state);
     const selected = itemIds === "all" ? null : new Set(itemIds);
     const marked = current.filter((i) => !selected || selected.has(i.id));
     state.read = appendIds(state.read, marked.map((i) => i.id));
     const reads = new Set(state.read);
-    return { unreadCount: current.filter((i) => !i.read && !reads.has(i.id)).length };
+    return {
+      unreadCount: current.filter((i) => !i.read && !reads.has(i.id)).length,
+      changed: marked.some((item) => !item.read && reads.has(item.id)),
+    };
   });
+  if (changed) emitProjectEvent(projectId, "inbox");
+  return { unreadCount };
 }
 
 type TodoOrigin = Pick<InboxItem, "id" | "title" | "detail" | "workspaceId" | "agentId">;
@@ -182,13 +211,15 @@ export function todoForItem(board: Board, item: TodoOrigin, actor: string, sourc
   };
 }
 
-export function runInboxAction(
+export async function runInboxAction(
   paseo: PaseoApi,
   projectId: string,
   itemId: string,
   action: "convert_to_todo" | "send_to_master" | "dismiss" | "revert",
 ): Promise<{ ok: boolean; message?: string | null; createdCardId?: string | null }> {
-  return inboxDocument(projectId).update(async (state) => {
+  const { changed, ...result } = await inboxDocument(projectId).update<{
+    ok: boolean; changed?: boolean; message: string; createdCardId?: string;
+  }>(async (state) => {
     if (action === "dismiss" && state.dismissed.includes(itemId)) return { ok: true, message: "已忽略通知" };
     const items = await collectInbox(paseo, projectId, state);
     const item = items.find((i) => i.id === itemId);
@@ -203,7 +234,8 @@ export function runInboxAction(
         break;
       case "revert":
         if (!item.logId) return { ok: false, message: "该通知没有可撤销的画布记录" };
-        await revertBoard(projectId, item.logId);
+        if (item.batchId && (item.batchCount ?? 0) > 1) await revertBatch(projectId, item.batchId);
+        else await revertBoard(projectId, item.logId);
         message = "已撤销该次画布变更";
         break;
       case "convert_to_todo":
@@ -231,6 +263,8 @@ export function runInboxAction(
     }
     state.read = appendIds(state.read, [itemId]);
     if (action === "dismiss" || action === "revert") state.dismissed = appendIds(state.dismissed, [itemId]);
-    return { ok: true, message, ...(createdCardId ? { createdCardId } : {}) };
+    return { ok: true, changed: true, message, ...(createdCardId ? { createdCardId } : {}) };
   });
+  if (changed) emitProjectEvent(projectId, "inbox");
+  return result;
 }

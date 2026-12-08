@@ -1,0 +1,337 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { useEffect, useMemo, useRef } from "react";
+import { PanResponder, Platform, Pressable, Text, View } from "react-native";
+import type { CardColor } from "../shared/model";
+import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
+import { useViewportApi } from "./viewport";
+import { attachWebDragHandle, webCursor, webGlass, webShadow } from "./web";
+
+export const CARD_MIN_W = 190;
+export const CARD_MAX_W = 640;
+export const CARD_MIN_H = 68;
+export const CARD_MAX_H = 520;
+
+/**
+ * Bottom-right Freeform resize handle for a selected card.
+ * Reports live preview dimensions while dragging and commits final dimensions on release.
+ */
+export function CardResizeHandle({
+  theme,
+  width,
+  height,
+  onPreview,
+  onCommit,
+}: {
+  theme: PluginTheme;
+  width: number;
+  height: number;
+  onPreview(size: { w: number; h: number } | null): void;
+  onCommit(size: { w: number; h: number }): void;
+}) {
+  const c = theme.colors;
+  const viewport = useViewportApi();
+  const handleRef = useRef<View | null>(null);
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const sizeRef = useRef({ w: width, h: height });
+  sizeRef.current = { w: width, h: height };
+  const start = useRef({ w: width, h: height });
+  const latest = useRef({ w: width, h: height });
+  const callbacks = useRef({ onPreview, onCommit });
+  callbacks.current = { onPreview, onCommit };
+
+  const clampSize = (w: number, h: number) => ({
+    w: Math.max(CARD_MIN_W, Math.min(CARD_MAX_W, Math.round(w))),
+    h: Math.max(CARD_MIN_H, Math.min(CARD_MAX_H, Math.round(h))),
+  });
+
+  // Claim responder on all platforms so parent Viewport never pans/selects when grabbing the corner.
+  // On web, real DOM pointer events via attachWebDragHandle drive the drag; on mobile, PanResponder drives it.
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponderCapture: () => true,
+        onPanResponderGrant: () => {
+          if (Platform.OS === "web") return;
+          start.current = { ...sizeRef.current };
+          latest.current = { ...sizeRef.current };
+          viewportRef.current?.setElementActive(true);
+        },
+        onPanResponderMove: (_e, g) => {
+          if (Platform.OS === "web") return;
+          const scale = viewportRef.current?.scale() ?? 1;
+          const next = clampSize(start.current.w + g.dx / scale, start.current.h + g.dy / scale);
+          latest.current = next;
+          callbacks.current.onPreview(next);
+        },
+        onPanResponderRelease: () => {
+          if (Platform.OS === "web") return;
+          viewportRef.current?.setElementActive(false);
+          callbacks.current.onPreview(null);
+          if (latest.current.w !== start.current.w || latest.current.h !== start.current.h) {
+            callbacks.current.onCommit(latest.current);
+          }
+        },
+        onPanResponderTerminate: () => {
+          if (Platform.OS === "web") return;
+          viewportRef.current?.setElementActive(false);
+          callbacks.current.onPreview(null);
+        },
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [],
+  );
+
+  useEffect(
+    () =>
+      attachWebDragHandle(handleRef.current, {
+        cursor: "nwse-resize",
+        onStart: () => {
+          start.current = { ...sizeRef.current };
+          latest.current = { ...sizeRef.current };
+          viewportRef.current?.setElementActive(true);
+        },
+        onMove: (dx, dy) => {
+          const scale = viewportRef.current?.scale() ?? 1;
+          const next = clampSize(start.current.w + dx / scale, start.current.h + dy / scale);
+          latest.current = next;
+          callbacks.current.onPreview(next);
+        },
+        onEnd: () => {
+          viewportRef.current?.setElementActive(false);
+          callbacks.current.onPreview(null);
+          if (latest.current.w !== start.current.w || latest.current.h !== start.current.h) {
+            callbacks.current.onCommit(latest.current);
+          }
+        },
+      }),
+    [],
+  );
+
+  return (
+    <View
+      ref={handleRef}
+      {...responder.panHandlers}
+      accessibilityRole="adjustable"
+      accessibilityLabel="拖动调整卡片大小"
+      style={[
+        {
+          position: "absolute",
+          right: -5,
+          bottom: -5,
+          width: 18,
+          height: 18,
+          borderRadius: 6,
+          borderWidth: 1.5,
+          borderColor: c.accent,
+          backgroundColor: c.surface0,
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 42,
+        },
+        webCursor("nwse-resize"),
+      ]}
+    >
+      <View
+        pointerEvents="none"
+        style={{
+          width: 6,
+          height: 6,
+          borderRightWidth: 1.5,
+          borderBottomWidth: 1.5,
+          borderColor: c.accent,
+          borderBottomRightRadius: 1,
+        }}
+      />
+    </View>
+  );
+}
+
+/** Floating Freeform bar shown when multiple cards or regions are marquee-selected. */
+export function MultiSelectBar({
+  theme,
+  compact,
+  cardCount,
+  regionCount,
+  onBatchRecolor,
+  onAlignLeft,
+  onAlignTop,
+  onStackVertical,
+  onGroupSection,
+  onBatchDeleteCards,
+  onClear,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  cardCount: number;
+  regionCount: number;
+  onBatchRecolor(color: CardColor): void;
+  onAlignLeft(): void;
+  onAlignTop(): void;
+  onStackVertical(): void;
+  onGroupSection(): void;
+  onBatchDeleteCards(): void;
+  onClear(): void;
+}) {
+  const total = cardCount + regionCount;
+  if (total < 2) return null;
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+
+  const btn = (icon: string, label: string, onPress: () => void, danger?: boolean) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          paddingHorizontal: 8,
+          paddingVertical: 5,
+          borderRadius: 8,
+          backgroundColor: danger ? withAlpha(c.statusDanger, 0.14) : withAlpha(c.foreground, 0.06),
+        },
+        webCursor("pointer"),
+      ]}
+    >
+      <Icon name={icon} size={13} color={danger ? c.statusDanger : c.foreground} />
+      <Text style={{ color: danger ? c.statusDanger : c.foreground, fontSize: 12, fontWeight: "500" }}>{label}</Text>
+    </Pressable>
+  );
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        left: 16,
+        right: 16,
+        bottom: compact ? 70 : 18,
+        alignItems: "center",
+        zIndex: 72,
+      }}
+    >
+      <View
+        style={[
+          {
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: withAlpha(c.accent, 0.55),
+            backgroundColor: glass.bg,
+          },
+          webGlass(14),
+          webShadow("lg"),
+        ]}
+      >
+        <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "700", marginRight: 2 }}>已选 {total} 项</Text>
+
+        {cardCount > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            {CARD_COLORS.map((col) => {
+              const sw = cardSwatch(theme, col);
+              return (
+                <Pressable
+                  key={col}
+                  accessibilityRole="button"
+                  accessibilityLabel={`批量换色：${sw.label}`}
+                  onPress={() => onBatchRecolor(col)}
+                  style={[
+                    {
+                      width: 16,
+                      height: 16,
+                      borderRadius: 8,
+                      backgroundColor: col === "default" ? c.surface2 : sw.swatch,
+                      borderWidth: 1,
+                      borderColor: withAlpha(c.foreground, 0.35),
+                    },
+                    webCursor("pointer"),
+                  ]}
+                />
+              );
+            })}
+          </View>
+        ) : null}
+
+        <View style={{ width: 1, height: 16, backgroundColor: c.border, marginHorizontal: 2 }} />
+        {btn("AlignLeft", "左对齐", onAlignLeft)}
+        {btn("ArrowUp", "顶对齐", onAlignTop)}
+        {btn("ListTree", "纵排整理", onStackVertical)}
+        {regionCount > 0 ? btn("Layers", "归入新分区", onGroupSection) : null}
+        {cardCount > 0 ? btn("Trash2", `删 ${cardCount} 卡片`, onBatchDeleteCards, true) : null}
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="取消多选"
+          onPress={onClear}
+          style={[{ padding: 4, marginLeft: 2 }, webCursor("pointer")]}
+        >
+          <Icon name="X" size={14} color={c.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+/** Floating prompt pill when user is picking the destination of a custom Freeform connector. */
+export function ConnectingBanner({
+  theme,
+  fromLabel,
+  onCancel,
+}: {
+  theme: PluginTheme;
+  fromLabel: string;
+  onCancel(): void;
+}) {
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        top: 64,
+        left: 16,
+        right: 16,
+        alignItems: "center",
+        zIndex: 76,
+      }}
+    >
+      <View
+        style={[
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            borderRadius: 999,
+            borderWidth: 1.5,
+            borderColor: c.accent,
+            backgroundColor: glass.bg,
+          },
+          webGlass(14),
+          webShadow("md"),
+        ]}
+      >
+        <Icon name="Link2" size={14} color={c.accent} />
+        <Text style={{ color: c.foreground, fontSize: 12.5 }}>
+          从「{fromLabel}」连线：点击目标卡片或工作区完成连接
+        </Text>
+        <Pressable accessibilityRole="button" onPress={onCancel} style={webCursor("pointer")}>
+          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>取消</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}

@@ -32,6 +32,8 @@ interface DomElementLike {
   addEventListener?: (type: string, fn: (e: never) => void, opts?: unknown) => void;
   removeEventListener?: (type: string, fn: (e: never) => void) => void;
   getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+  setPointerCapture?: (pointerId: number) => void;
+  releasePointerCapture?: (pointerId: number) => void;
 }
 
 function webGlobal(): {
@@ -175,9 +177,207 @@ export function dotGridStyle(dotColor: string, view: { x: number; y: number; sca
   };
 }
 
-export function webCursor(cursor: "grab" | "grabbing" | "pointer" | "default", disableSelect = true): object | null {
+export function webCursor(
+  cursor: "grab" | "grabbing" | "pointer" | "default" | "crosshair" | "nwse-resize" | "ew-resize" | "col-resize",
+  disableSelect = true,
+): object | null {
   if (Platform.OS !== "web") return null;
   return disableSelect ? { cursor, userSelect: "none" } : { cursor };
+}
+
+export function webViewportWidth(): number {
+  if (Platform.OS !== "web") return 1200;
+  const g = globalThis as unknown as { window?: { innerWidth?: number } };
+  return typeof g.window?.innerWidth === "number" && g.window.innerWidth > 0 ? g.window.innerWidth : 1200;
+}
+
+interface PointerEventLike {
+  button?: number;
+  pointerId?: number;
+  clientX?: number;
+  clientY?: number;
+  pageX?: number;
+  pageY?: number;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+  stopImmediatePropagation?: () => void;
+}
+
+export interface WebDragHandleOptions {
+  cursor: "col-resize" | "ew-resize" | "nwse-resize";
+  onStart?(): void;
+  onMove(dx: number, dy: number): void;
+  onEnd?(dx: number, dy: number): void;
+  onHoverChange?(hovered: boolean): void;
+  onDoubleClick?(): void;
+}
+
+/**
+ * Attaches real DOM pointer/mouse drag + hover + double-click listeners directly onto a RN-Web View node.
+ * Using `ref` + `addEventListener` avoids RN-Web's View prop filtering and tracks smoothly on `window`
+ * even when the cursor flies fast outside a thin resize handle or across nested views.
+ * Returns a no-op cleanup on iOS / Android.
+ */
+export function attachWebDragHandle(node: unknown, options: WebDragHandleOptions): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const el = node as DomElementLike | null;
+  if (!el?.addEventListener) return () => {};
+
+  const g = globalThis as unknown as {
+    PointerEvent?: unknown;
+    window?: {
+      addEventListener(type: string, fn: (e: never) => void): void;
+      removeEventListener(type: string, fn: (e: never) => void): void;
+    };
+    document?: { body?: { style?: { cursor?: string; userSelect?: string } } };
+  };
+  const win = g.window;
+  if (!win) return () => {};
+
+  const usePointer = typeof g.PointerEvent !== "undefined";
+  let activeCleanup: (() => void) | null = null;
+
+  const stopBubble = (e: PointerEventLike) => {
+    e.stopPropagation?.();
+  };
+
+  const onDown = (ev: PointerEventLike) => {
+    if (typeof ev.button === "number" && ev.button !== 0) return;
+    if (activeCleanup) return;
+
+    const startX = ev.clientX ?? ev.pageX;
+    const startY = ev.clientY ?? ev.pageY;
+    if (typeof startX !== "number" || typeof startY !== "number") return;
+
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    ev.stopImmediatePropagation?.();
+
+    const pointerId = ev.pointerId;
+    if (usePointer && typeof pointerId === "number") {
+      try {
+        el.setPointerCapture?.(pointerId);
+      } catch {
+        // Ignore if capture is unsupported on this synthetic target.
+      }
+    }
+
+    const bodyStyle = g.document?.body?.style;
+    const prevCursor = bodyStyle?.cursor ?? "";
+    const prevSelect = bodyStyle?.userSelect ?? "";
+    if (bodyStyle) {
+      bodyStyle.cursor = options.cursor;
+      bodyStyle.userSelect = "none";
+    }
+
+    let lastDx = 0;
+    let lastDy = 0;
+    let finished = false;
+
+    const readDelta = (moveEv: PointerEventLike) => {
+      const x = moveEv.clientX ?? moveEv.pageX;
+      const y = moveEv.clientY ?? moveEv.pageY;
+      if (typeof x === "number" && typeof y === "number") {
+        lastDx = x - startX;
+        lastDy = y - startY;
+      }
+    };
+
+    const onMove = (moveEv: PointerEventLike) => {
+      if (usePointer && typeof pointerId === "number" && typeof moveEv.pointerId === "number" && moveEv.pointerId !== pointerId) {
+        return;
+      }
+      readDelta(moveEv);
+      options.onMove(lastDx, lastDy);
+    };
+
+    const detachActive = () => {
+      if (usePointer) {
+        win.removeEventListener("pointermove", onMove as (e: never) => void);
+        win.removeEventListener("pointerup", onUp as (e: never) => void);
+        win.removeEventListener("pointercancel", onUp as (e: never) => void);
+      } else {
+        win.removeEventListener("mousemove", onMove as (e: never) => void);
+        win.removeEventListener("mouseup", onUp as (e: never) => void);
+      }
+      win.removeEventListener("blur", onUp as (e: never) => void);
+      if (usePointer && typeof pointerId === "number") {
+        try {
+          el.releasePointerCapture?.(pointerId);
+        } catch {
+          // Ignore if already released.
+        }
+      }
+      if (bodyStyle) {
+        bodyStyle.cursor = prevCursor;
+        bodyStyle.userSelect = prevSelect;
+      }
+      activeCleanup = null;
+    };
+
+    const onUp = (upEv?: PointerEventLike) => {
+      if (finished) return;
+      if (
+        upEv &&
+        usePointer &&
+        typeof pointerId === "number" &&
+        typeof upEv.pointerId === "number" &&
+        upEv.pointerId !== pointerId
+      ) {
+        return;
+      }
+      finished = true;
+      if (upEv) readDelta(upEv);
+      detachActive();
+      options.onEnd?.(lastDx, lastDy);
+    };
+
+    activeCleanup = () => {
+      if (finished) return;
+      finished = true;
+      detachActive();
+      options.onEnd?.(lastDx, lastDy);
+    };
+
+    options.onStart?.();
+
+    if (usePointer) {
+      win.addEventListener("pointermove", onMove as (e: never) => void);
+      win.addEventListener("pointerup", onUp as (e: never) => void);
+      win.addEventListener("pointercancel", onUp as (e: never) => void);
+    } else {
+      win.addEventListener("mousemove", onMove as (e: never) => void);
+      win.addEventListener("mouseup", onUp as (e: never) => void);
+    }
+    win.addEventListener("blur", onUp as (e: never) => void);
+  };
+
+  const onEnter = () => options.onHoverChange?.(true);
+  const onLeave = () => options.onHoverChange?.(false);
+  const onDblClick = (ev: PointerEventLike) => {
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    options.onDoubleClick?.();
+  };
+
+  const downType = usePointer ? "pointerdown" : "mousedown";
+  const enterType = usePointer ? "pointerenter" : "mouseenter";
+  const leaveType = usePointer ? "pointerleave" : "mouseleave";
+
+  el.addEventListener(downType, onDown as (e: never) => void);
+  if (usePointer) el.addEventListener("mousedown", stopBubble as (e: never) => void);
+  el.addEventListener(enterType, onEnter as (e: never) => void);
+  el.addEventListener(leaveType, onLeave as (e: never) => void);
+  el.addEventListener("dblclick", onDblClick as (e: never) => void);
+
+  return () => {
+    el.removeEventListener?.(downType, onDown as (e: never) => void);
+    if (usePointer) el.removeEventListener?.("mousedown", stopBubble as (e: never) => void);
+    el.removeEventListener?.(enterType, onEnter as (e: never) => void);
+    el.removeEventListener?.(leaveType, onLeave as (e: never) => void);
+    el.removeEventListener?.("dblclick", onDblClick as (e: never) => void);
+    activeCleanup?.();
+  };
 }
 
 export function webGlass(blurPx = 14): object | null {
@@ -198,4 +398,39 @@ export function webShadow(level: "sm" | "md" | "lg"): object | null {
     case "lg":
       return { boxShadow: "0 14px 38px rgba(0, 0, 0, 0.32)" };
   }
+}
+
+/**
+ * Attaches real DOM hover (`pointerenter`/`pointerleave`) listeners directly to a RN-Web View node.
+ * Returns a no-op cleanup on iOS / Android.
+ */
+export function attachWebHover(node: unknown, onHoverChange: (hovered: boolean) => void): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const el = node as DomElementLike | null;
+  if (!el?.addEventListener) return () => {};
+  const usePointer = typeof (globalThis as unknown as { PointerEvent?: unknown }).PointerEvent !== "undefined";
+  const enterType = usePointer ? "pointerenter" : "mouseenter";
+  const leaveType = usePointer ? "pointerleave" : "mouseleave";
+  const onEnter = () => onHoverChange(true);
+  const onLeave = () => onHoverChange(false);
+  el.addEventListener(enterType, onEnter as (e: never) => void);
+  el.addEventListener(leaveType, onLeave as (e: never) => void);
+  return () => {
+    el.removeEventListener?.(enterType, onEnter as (e: never) => void);
+    el.removeEventListener?.(leaveType, onLeave as (e: never) => void);
+  };
+}
+
+/** Smooth vertical bottom fade-out gradient on web (transparent -> mid -> solid card background). */
+export function webBottomFade(midColor: string, solidColor: string): object | null {
+  if (Platform.OS !== "web") return null;
+  return {
+    backgroundImage: `linear-gradient(to bottom, transparent 0%, ${midColor} 58%, ${solidColor} 100%)`,
+  };
+}
+
+/** Optional CSS transition string for web-only smooth UI animations (e.g. hover card expand). */
+export function webTransition(transition: string): object | null {
+  if (Platform.OS !== "web") return null;
+  return { transition };
 }

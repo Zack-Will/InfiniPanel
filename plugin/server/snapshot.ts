@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import type { PaseoApi } from "@getpaseo/client";
-import type { AgentView, ProjectView, Snapshot, WorkspaceView } from "../shared/model";
+import { PendingPermissionViewSchema, type AgentView, type ProjectView, type Snapshot, type WorkspaceView } from "../shared/model";
 import { LABELS } from "../shared/orchestration";
 import { boardRevision } from "./store";
 
@@ -98,6 +98,10 @@ function toAgentView(entry: AgentEntry): AgentView {
     attentionReason: a.attentionReason ?? null,
     pendingPermissions: a.pendingPermissions?.length ?? 0,
     pendingPermissionIds: a.pendingPermissions?.map((request) => request.id).filter(Boolean),
+    pendingPermissionDetails: a.pendingPermissions?.flatMap((request) => {
+      const parsed = PendingPermissionViewSchema.safeParse(request);
+      return parsed.success ? [parsed.data] : [];
+    }),
     archivedAt: a.archivedAt ?? null,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,

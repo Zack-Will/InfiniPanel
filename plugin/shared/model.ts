@@ -30,6 +30,24 @@ export const WorkspaceViewSchema = z.object({
 });
 export type WorkspaceView = z.infer<typeof WorkspaceViewSchema>;
 
+export const PendingPermissionActionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  behavior: z.enum(["allow", "deny"]),
+  variant: z.enum(["primary", "secondary", "danger"]).optional(),
+});
+export type PendingPermissionAction = z.infer<typeof PendingPermissionActionSchema>;
+
+export const PendingPermissionViewSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  name: z.string(),
+  title: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  actions: z.array(PendingPermissionActionSchema).optional(),
+});
+export type PendingPermissionView = z.infer<typeof PendingPermissionViewSchema>;
+
 export const AgentViewSchema = z.object({
   id: z.string(),
   workspaceId: z.string().nullable(),
@@ -44,6 +62,7 @@ export const AgentViewSchema = z.object({
   attentionReason: z.string().nullable(),
   pendingPermissions: z.number(),
   pendingPermissionIds: z.array(z.string()).optional(),
+  pendingPermissionDetails: z.array(PendingPermissionViewSchema).optional(),
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -162,6 +181,10 @@ export const LogEntrySchema = z.object({
   label: z.string(),
   /** Revision before this change; reverting restores it. */
   beforeRevision: z.number().int(),
+  /** Optional batch ID grouping sequential agent edits into one revertible transaction. */
+  batchId: z.string().nullable().optional(),
+  /** Number of grouped operations in this batch when summarized. */
+  batchCount: z.number().int().optional(),
 });
 export type LogEntry = z.infer<typeof LogEntrySchema>;
 
@@ -261,6 +284,13 @@ export const boardSaveRpc = defineRpc({
 export const boardRevertRpc = defineRpc({
   name: "infinipanel.board.revert",
   input: z.object({ projectId: z.string(), logId: z.string() }),
+  output: StoredBoardSchema,
+});
+
+/** Restore the board as it was before an entire batch of agent edits. */
+export const boardRevertBatchRpc = defineRpc({
+  name: "infinipanel.board.revert_batch",
+  input: z.object({ projectId: z.string(), batchId: z.string() }),
   output: StoredBoardSchema,
 });
 

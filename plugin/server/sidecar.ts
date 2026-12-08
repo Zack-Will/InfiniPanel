@@ -5,6 +5,7 @@ import { z } from "zod";
 import { SidecarReportSchema, type InboxItem, type SidecarFinding, type SidecarReport, type SidecarStatus } from "../shared/contracts";
 import type { AgentView, Board, Snapshot } from "../shared/model";
 import { DEFAULT_SIDECAR_MODEL, LABELS, ROLES, type EffectiveProjectOrchestration, type SidecarConfig } from "../shared/orchestration";
+import { emitProjectEvent } from "./events";
 import { publishInboxItems, todoForItem } from "./inbox";
 import { ensureControlWorkspace, findLiveMaster, listProjectAgents } from "./master";
 import { buildSnapshot } from "./snapshot";
@@ -367,8 +368,12 @@ export function createSidecar(getEffective: ReadEffective, options: SidecarOptio
         const now = new Date(clock.now()).toISOString();
         return { id, startedAt: now, finishedAt: now, trigger, status: "failed", summary: "巡检报告保存失败", inspectedAgents: 0, findings: [], error: reason };
       })
-      .finally(() => running.delete(projectId));
+      .finally(() => {
+        running.delete(projectId);
+        if (!signal.aborted) emitProjectEvent(projectId, "sidecar");
+      });
     running.set(projectId, { id, done });
+    emitProjectEvent(projectId, "sidecar");
     return { id, done };
   }
 

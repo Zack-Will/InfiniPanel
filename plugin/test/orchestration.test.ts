@@ -155,7 +155,7 @@ try {
   // ---------------- Tools ----------------
   const session = { projectId: PROJECT.projectId, masterId, getLevel };
   const tools = new Map(allTools(session).map((t) => [t.definition.name, t.definition]));
-  const ctx = { agent: { id: masterId, workspaceId: controlId, parentAgentId: null, provider: "claude", cwd: PROJECT.projectRootPath, title: "Master" }, paseo: api, signal: new AbortController().signal };
+  const ctx = { agent: { id: masterId, workspaceId: controlId, parentAgentId: null, provider: "claude", cwd: PROJECT.projectRootPath, title: "Master", background: false, metadata: {} }, paseo: api, signal: new AbortController().signal };
   async function call(name: string, input: unknown, context = ctx) {
     const def = tools.get(name)!;
     const parsed = def.input.parse(input);

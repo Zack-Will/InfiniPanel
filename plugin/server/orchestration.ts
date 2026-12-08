@@ -2,12 +2,14 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext, PluginSettings } from "@getpaseo/plugin/server";
 import {
+  boardEventsSub,
   capabilitiesRpc,
   inboxActionRpc,
   inboxListRpc,
   inboxMarkReadRpc,
   masterDispatchRpc,
   masterOrganizeRpc,
+  permissionRespondRpc,
   sidecarReportsRpc,
   sidecarRunNowRpc,
   sidecarStatusRpc,
@@ -24,10 +26,12 @@ import {
   type Level,
 } from "../shared/orchestration";
 import { createWorkspaceRegion } from "./actions";
+import { emitProjectEvent, subscribeProjectEvents } from "./events";
 import { listInbox, markInboxRead, publishInboxItems, runInboxAction } from "./inbox";
 import { defaultMasterModel, findLiveMaster, masterStatus, startMaster } from "./master";
 import { createSidecar, listSidecarReports } from "./sidecar";
-import { listBoardProjectIds, readStoredBoard } from "./store";
+import { listWorkspaces } from "./snapshot";
+import { listBoardProjectIds, readStoredBoard, serialized } from "./store";
 import { injectCanvasTools } from "./tools";
 import { clip } from "./tools/scope";
 
@@ -48,7 +52,11 @@ function projectOrchestrationReader(settings: PluginSettings<typeof Orchestratio
     if (!settings) return effectiveProjectOrchestration(null, projectId);
     const state = await settings.read();
     if (state.status !== "ready") {
-      return { ...effectiveProjectOrchestration(null, projectId), masterLevel: "L0" };
+      const defaults = effectiveProjectOrchestration(null, projectId);
+      return {
+        ...defaults, masterLevel: "L0",
+        roles: { ...defaults.roles, mainCanEditRegionCards: false, subCanEditRegionCards: false },
+      };
     }
     return effectiveProjectOrchestration(state.values, projectId);
   };
@@ -60,10 +68,7 @@ const ORGANIZE_PROMPTS: Record<"tidy_topics" | "collapse_done" | "summarize", st
   summarize: "请调用 canvas_read(detail='cards') 梳理当前项目的进展、阻塞点与下一步重点，在控制区下方创建或更新一张简短的全局汇总便签。",
 };
 
-/**
- * Master, canvas tools, agent-side permissions, and forward-compatible orchestration RPCs.
- * Tools are injected only into sessions labelled as this plugin's Master for a project with a board.
- */
+/** Register orchestration RPCs, session tools, and project activity observers. */
 export function registerOrchestration(server: PluginServerContext, sidecarOptions?: Parameters<typeof createSidecar>[1]) {
   let settings: PluginSettings<typeof OrchestrationSettingsSchema> | null = null;
   try {
@@ -79,6 +84,7 @@ export function registerOrchestration(server: PluginServerContext, sidecarOption
   let stopped = false;
   let refreshGeneration = 0;
   const cleanups: Array<() => void> = [sidecar.dispose];
+  const subscriptions = new Set<() => void>();
 
   async function refreshSchedules(paseo: PaseoApi): Promise<void> {
     const generation = ++refreshGeneration;
@@ -110,31 +116,69 @@ export function registerOrchestration(server: PluginServerContext, sidecarOption
 
   if (settings) cleanups.push(settings.subscribe(async () => { if (paseoApi) await refresh(paseoApi); }));
 
+  async function notifyProject(projectId: string | null | undefined, permission = false): Promise<boolean> {
+    if (stopped || !projectId || !(await readStoredBoard(projectId)) || stopped) return false;
+    emitProjectEvent(projectId, "snapshot");
+    if (permission) emitProjectEvent(projectId, "inbox");
+    return true;
+  }
+
+  async function observeAgent(paseo: PaseoApi, agent: { id: string; workspaceId?: string | null }, permission = false) {
+    attach(paseo);
+    try {
+      if (stopped) return;
+      const result = await paseo.agents.ref(agent.id).refresh().catch(() => null);
+      const projectId = result?.project?.projectKey ??
+        await projectOfWorkspace(paseo, result?.agent.workspaceId ?? agent.workspaceId);
+      if (projectId && await notifyProject(projectId, permission)) return { projectId, result };
+    } catch {
+      // Lifecycle notifications are best-effort if a record disappears during the refresh.
+    }
+  }
+
+  async function observeWorkspace(paseo: PaseoApi, projectId: string) {
+    attach(paseo);
+    await notifyProject(projectId).catch(() => undefined);
+  }
+
   cleanups.push(
     server.addHook("agent.open.before", async ({ request }, ctx) => {
       attach(ctx.paseo);
       try {
-        return await injectCanvasTools(request, ctx.paseo, getLevel, async (id) => (await getEffective(id)).roles.pinnedMoveMinLevel);
+        return await injectCanvasTools(request, ctx.paseo, getLevel,
+          async (id) => (await getEffective(id)).roles.pinnedMoveMinLevel,
+          async (id) => (await getEffective(id)).roles,
+        );
       } catch (error) {
         console.error("[infinipanel] tool injection failed", error);
         return undefined;
       }
     }),
+    server.addHook("agent.create.after", async ({ agent }, { paseo }) => { await observeAgent(paseo, agent); }),
+    server.addHook("agent.turn.before", async ({ agent }, { paseo }) => { await observeAgent(paseo, agent); }),
+    server.addHook("agent.permission.before", async ({ agent }, { paseo }) => { await observeAgent(paseo, agent, true); }),
+    server.addHook("agent.permission.after", async ({ agent }, { paseo }) => { await observeAgent(paseo, agent, true); }),
+    server.addHook("agent.archive.after", async ({ agent }, { paseo }) => { await observeAgent(paseo, agent); }),
+    server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => observeWorkspace(paseo, workspace.projectId)),
+    server.addHook("workspace.archive.after", async ({ workspace }, { paseo }) => observeWorkspace(paseo, workspace.projectId)),
     server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-      attach(paseo);
-      const result = await paseo.agents.ref(agent.id).refresh();
-      if (stopped || !result || result.agent.archivedAt) return;
-      const role = result.agent.labels?.[LABELS.role];
-      const projectId = result.project?.projectKey;
-      if (!projectId || role === "sidecar" || !(await readStoredBoard(projectId))) return;
-      if (role === "master") {
-        if (outcome.kind === "completed" && result.agent.labels?.[LABELS.project] === projectId) {
-          await collectMasterSummary(paseo, projectId, agent.id, turnId, () => stopped);
+      const observed = await observeAgent(paseo, agent);
+      if (stopped || !observed?.result || observed.result.agent.archivedAt) return;
+      const { projectId, result } = observed;
+      try {
+        const role = result.agent.labels?.[LABELS.role];
+        if (role === "sidecar") return;
+        if (role === "master") {
+          if (outcome.kind === "completed" && result.agent.labels?.[LABELS.project] === projectId) {
+            await collectMasterSummary(paseo, projectId, agent.id, turnId, () => stopped);
+          }
+          return;
         }
-        return;
+        const config = (await getEffective(projectId)).sidecar;
+        if (!stopped) sidecar.activity(paseo, projectId, config, role);
+      } catch (error) {
+        if (!stopped) console.error("[infinipanel] agent turn follow-up failed", error);
       }
-      const config = (await getEffective(projectId)).sidecar;
-      sidecar.activity(paseo, projectId, config, role);
     }),
   );
 
@@ -143,15 +187,53 @@ export function registerOrchestration(server: PluginServerContext, sidecarOption
     return {
       master: true, masterOrganize: true, masterDispatch: true, sidecar: true, inbox: true,
       inboxPersistence: true, sectionsTools: true, workspaceDiffStats: true,
+      realtimeSubscription: true, permissionQuickApprove: true, workerCardTools: true, batchUndo: true,
     };
   });
+
+  server.handle(boardEventsSub, ({ projectId }, { paseo, push, signal }) => {
+    attach(paseo);
+    if (stopped || signal.aborted) return;
+    const unsubscribe = subscribeProjectEvents(projectId, (event) => { void push(event).catch(() => {}); });
+    const close = () => {
+      unsubscribe();
+      signal.removeEventListener("abort", close);
+      subscriptions.delete(close);
+    };
+    subscriptions.add(close);
+    signal.addEventListener("abort", close, { once: true });
+  });
+
+  server.handle(permissionRespondRpc, ({ projectId, agentId, requestId, behavior, selectedActionId, message }, { paseo }) =>
+    serialized(`permission:${agentId}`, async () => {
+      attach(paseo);
+      const handle = paseo.agents.ref(agentId);
+      const live = await handle.refresh();
+      const placedProject = live?.project?.projectKey ?? await projectOfWorkspace(paseo, live?.agent.workspaceId);
+      if (!live || live.agent.archivedAt || placedProject !== projectId) {
+        return { ok: false, message: "该 agent 不属于此项目或已归档" };
+      }
+      if (!live.agent.pendingPermissions?.some((request) => request.id === requestId)) {
+        return { ok: false, message: "该权限请求已不存在或已处理" };
+      }
+      await handle.respondToPermission({
+        requestId,
+        response: behavior === "allow"
+          ? { behavior: "allow", ...(selectedActionId ? { selectedActionId } : {}) }
+          : { behavior: "deny", ...(selectedActionId ? { selectedActionId } : {}), ...(message ? { message } : {}) },
+      });
+      emitProjectEvent(projectId, "snapshot");
+      emitProjectEvent(projectId, "inbox");
+      return { ok: true, message: behavior === "allow" ? "已批准权限请求" : "已拒绝权限请求" };
+    }),
+  );
 
   server.handle(masterStatusRpc, async ({ projectId }, { paseo }) => masterStatus(paseo, projectId, await getLevel(projectId)));
   server.handle(masterStartRpc, async ({ projectId, model }, { paseo }) =>
     startMaster(paseo, projectId, await getLevel(projectId), model),
   );
 
-  // Quick Master organize command (wired to live Master; GPT can later enhance with batch transaction grouping).
+  // Quick Master organize command.
   server.handle(masterOrganizeRpc, async ({ projectId, mode, instruction }, { paseo }) => {
     const level = await getLevel(projectId);
     const live = await startMaster(paseo, projectId, level);
@@ -246,8 +328,14 @@ export function registerOrchestration(server: PluginServerContext, sidecarOption
   return Object.assign(() => {
     stopped = true;
     paseoApi = null;
+    for (const close of subscriptions) close();
     for (const cleanup of cleanups.splice(0)) cleanup();
   }, { attach, trackProject });
+}
+
+async function projectOfWorkspace(paseo: PaseoApi, workspaceId?: string | null): Promise<string | undefined> {
+  if (!workspaceId) return undefined;
+  return (await listWorkspaces(paseo)).find((workspace) => workspace.id === workspaceId)?.projectId;
 }
 
 async function collectMasterSummary(paseo: PaseoApi, projectId: string, agentId: string, turnId: string | null, isStopped: () => boolean) {

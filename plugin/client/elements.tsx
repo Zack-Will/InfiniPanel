@@ -1,12 +1,16 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/ui";
-import { memo } from "react";
-import { Animated, Pressable, Text, View } from "react-native";
+import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
+import { memo, useEffect, useRef, useState } from "react";
+import { Animated, Platform, Pressable, Text, View } from "react-native";
 import type { SidecarStatus } from "../shared/contracts";
-import type { AgentView, CardColor, Point } from "../shared/model";
+import { stripMarkdown, toggleMarkdownTaskLine } from "../shared/markdown";
+import type { AgentView, CardColor, ConnectorEndpoint, Point } from "../shared/model";
 import type { MasterStatus } from "../shared/orchestration";
 import { AgentCard, Dot, toneColor } from "./agent-card";
 import { ago, prettyModel } from "./format";
+import { CardResizeHandle } from "./freeform-tools";
+import { ModelIcon } from "./model-icon";
+import { NoteMarkdown } from "./note-markdown";
 import {
   BUCKET_LABEL,
   G,
@@ -23,7 +27,7 @@ import {
 } from "./layout";
 import { CARD_COLORS, CARD_KIND_META, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useDraggable, useRegionDragOffset, type ZoomLevel } from "./viewport";
-import { webCursor, webGlass, webShadow } from "./web";
+import { attachWebHover, webBottomFade, webCursor, webGlass, webShadow, webTransition } from "./web";
 
 export { Dot } from "./agent-card";
 
@@ -117,35 +121,52 @@ function TreeEdges({ nodes, origin, color }: { nodes: TreeNode[]; origin: Point;
 export const VisualLinksLayer = memo(function VisualLinksLayer({
   links,
   theme,
+  selectedConnectorId,
+  onSelectConnector,
+  onDeleteConnector,
 }: {
   links: VisualLink[];
   theme: PluginTheme;
+  selectedConnectorId?: string | null;
+  onSelectConnector?(connectorId: string): void;
+  onDeleteConnector?(connectorId: string): void;
 }) {
   if (!links.length) return null;
   const c = theme.colors;
   return (
-    <View pointerEvents="none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 2 }}>
+    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 4 }}>
       {links.map((link) => {
-        const stroke = link.kind === "dispatch" ? withAlpha(c.accent, 0.55) : withAlpha(c.statusWarning, 0.78);
+        const isCustom = link.kind === "custom";
+        const isSelected = Boolean(link.connectorId && selectedConnectorId === link.connectorId);
+        const stroke = isSelected
+          ? c.accent
+          : isCustom
+            ? withAlpha(c.accent, 0.78)
+            : link.kind === "dispatch"
+              ? withAlpha(c.accent, 0.55)
+              : withAlpha(c.statusWarning, 0.8);
         const midX = (link.from.x + link.to.x) / 2;
+        const midY = (link.from.y + link.to.y) / 2;
         const minY = Math.min(link.from.y, link.to.y);
         const dy = Math.abs(link.to.y - link.from.y);
         const x1 = Math.min(link.from.x, midX);
         const w1 = Math.abs(midX - link.from.x);
         const x2 = Math.min(midX, link.to.x);
         const w2 = Math.abs(link.to.x - midX);
-        const styleType = link.kind === "dispatch" ? "dashed" : "dotted";
+        const styleType = isCustom ? "solid" : link.kind === "dispatch" ? "dashed" : "dotted";
+        const lineW = isSelected ? 2.5 : isCustom ? 2 : 1.5;
         return (
-          <View key={link.id} style={{ position: "absolute", left: 0, top: 0 }}>
+          <View key={link.id} pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0 }}>
             {w1 > 1 ? (
               <View
+                pointerEvents="none"
                 style={{
                   position: "absolute",
                   left: x1,
                   top: link.from.y,
                   width: w1,
                   height: 0,
-                  borderTopWidth: 1.5,
+                  borderTopWidth: lineW,
                   borderStyle: styleType,
                   borderColor: stroke,
                 }}
@@ -153,13 +174,14 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
             ) : null}
             {dy > 1 ? (
               <View
+                pointerEvents="none"
                 style={{
                   position: "absolute",
                   left: midX,
                   top: minY,
                   width: 0,
                   height: dy,
-                  borderLeftWidth: 1.5,
+                  borderLeftWidth: lineW,
                   borderStyle: styleType,
                   borderColor: stroke,
                 }}
@@ -167,29 +189,74 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
             ) : null}
             {w2 > 1 ? (
               <View
+                pointerEvents="none"
                 style={{
                   position: "absolute",
                   left: x2,
                   top: link.to.y,
                   width: w2,
                   height: 0,
-                  borderTopWidth: 1.5,
+                  borderTopWidth: lineW,
                   borderStyle: styleType,
                   borderColor: stroke,
                 }}
               />
             ) : null}
             <View
+              pointerEvents="none"
               style={{
                 position: "absolute",
-                left: link.to.x - 3.5,
-                top: link.to.y - 3.5,
-                width: 7,
-                height: 7,
+                left: link.to.x - 4,
+                top: link.to.y - 4,
+                width: 8,
+                height: 8,
                 borderRadius: 4,
                 backgroundColor: stroke,
               }}
             />
+            {isCustom && link.connectorId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={link.label ? `连线：${link.label}` : "选中或删除连线"}
+                onPress={(e) => {
+                  (e as { stopPropagation?: () => void }).stopPropagation?.();
+                  if (isSelected) onDeleteConnector?.(link.connectorId!);
+                  else onSelectConnector?.(link.connectorId!);
+                }}
+                style={[
+                  {
+                    position: "absolute",
+                    left: midX - (link.label || isSelected ? 34 : 9),
+                    top: midY - 11,
+                    minWidth: 18,
+                    height: 22,
+                    paddingHorizontal: link.label || isSelected ? 7 : 0,
+                    borderRadius: 999,
+                    borderWidth: 1,
+                    borderColor: isSelected ? c.statusDanger : stroke,
+                    backgroundColor: isSelected ? withAlpha(c.statusDanger, 0.16) : c.surface0,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                {isSelected ? (
+                  <>
+                    <Icon name="Trash2" size={11} color={c.statusDanger} />
+                    <Text style={{ color: c.statusDanger, fontSize: 10.5, fontWeight: "600" }}>删连线</Text>
+                  </>
+                ) : link.label ? (
+                  <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
+                    {link.label}
+                  </Text>
+                ) : (
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: stroke }} />
+                )}
+              </Pressable>
+            ) : null}
           </View>
         );
       })}
@@ -334,6 +401,8 @@ export const RegionView = memo(function RegionView({
   theme,
   zoom,
   selected,
+  multiSelected,
+  connectingMode,
   highlightedAgentId,
   compact,
   onSelect,
@@ -342,14 +411,18 @@ export const RegionView = memo(function RegionView({
   onUnpin,
   onQuickAddCard,
   onQuickDispatch,
+  onStartConnect,
   onOpenWorkspace,
   onOpenAgent,
+  onToggleArchivedSessions,
   onFocusCompact,
 }: {
   region: RegionLayout;
   theme: PluginTheme;
   zoom: ZoomLevel;
   selected: boolean;
+  multiSelected?: boolean;
+  connectingMode?: boolean;
   highlightedAgentId: string | null;
   compact: boolean;
   onSelect(workspaceId: string): void;
@@ -358,8 +431,10 @@ export const RegionView = memo(function RegionView({
   onUnpin(workspaceId: string): void;
   onQuickAddCard(workspaceId: string): void;
   onQuickDispatch(workspaceId: string): void;
+  onStartConnect?(from: ConnectorEndpoint, label: string): void;
   onOpenWorkspace(workspaceId: string): void;
   onOpenAgent(agentId: string): void;
+  onToggleArchivedSessions?(workspaceId: string): void;
   onFocusCompact?(workspaceId: string): void;
 }) {
   const c = theme.colors;
@@ -368,10 +443,11 @@ export const RegionView = memo(function RegionView({
   const alert = tone === "need" || tone === "fail";
   const sharedOffset = useRegionDragOffset(ws.id);
   const drag = useDraggable({
-    enabled: !ws.archived,
+    enabled: !ws.archived && !connectingMode,
     sharedOffset,
     onTap: () => {
-      if (compact && onFocusCompact) onFocusCompact(ws.id);
+      if (connectingMode) onSelect(ws.id);
+      else if (compact && onFocusCompact) onFocusCompact(ws.id);
       else if (region.collapsed) onToggle(ws.id);
       else onSelect(ws.id);
     },
@@ -379,13 +455,16 @@ export const RegionView = memo(function RegionView({
   });
   const r = region.rect;
   const far = zoom === "far";
-  const border = selected
-    ? c.accent
-    : alert
-      ? toneColor(theme, tone)
-      : tone === "run"
-        ? withAlpha(c.accent, 0.72)
-        : withAlpha(c.border, 1);
+  const isActive = selected || Boolean(multiSelected);
+  const border = connectingMode
+    ? withAlpha(c.accent, 0.85)
+    : isActive
+      ? c.accent
+      : alert
+        ? toneColor(theme, tone)
+        : tone === "run"
+          ? withAlpha(c.accent, 0.72)
+          : withAlpha(c.border, 1);
 
   if (region.collapsed) {
     return (
@@ -497,6 +576,9 @@ export const RegionView = memo(function RegionView({
         </View>
         {!far ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+            {!ws.archived && onStartConnect ? (
+              <IconAction theme={theme} icon="Link2" label="从该工作区拉出连线" onPress={() => onStartConnect({ type: "workspace", id: ws.id }, ws.name)} />
+            ) : null}
             {!ws.archived ? <IconAction theme={theme} icon="Send" label="在此工作区派发任务" onPress={() => onQuickDispatch(ws.id)} /> : null}
             {!ws.archived ? <IconAction theme={theme} icon="Plus" label="在此工作区添加卡片" onPress={() => onQuickAddCard(ws.id)} /> : null}
             {region.pinned && !ws.archived ? <IconAction theme={theme} icon="PinOff" label="取消固定位置" onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
@@ -539,7 +621,7 @@ export const RegionView = memo(function RegionView({
       {/* Footer status bar (matching wireframes v0.4) */}
       {!far ? (
         <View
-          pointerEvents="none"
+          pointerEvents="box-none"
           style={{
             position: "absolute",
             left: 0,
@@ -551,12 +633,58 @@ export const RegionView = memo(function RegionView({
             borderTopColor: withAlpha(c.border, 0.45),
             flexDirection: "row",
             alignItems: "center",
-            gap: 12,
+            gap: 10,
           }}
         >
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-            {region.agentCount} agent{region.hiddenArchived ? ` (+${region.hiddenArchived} 归档)` : ""}
+            {region.agentCount} agent
           </Text>
+          {!ws.archived && region.archivedCount > 0 ? (
+            onToggleArchivedSessions ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  region.showingArchived
+                    ? `隐藏本工作区 ${region.archivedCount} 个已归档会话`
+                    : `展开本工作区 ${region.hiddenArchived} 个已归档会话`
+                }
+                onPress={(e) => {
+                  (e as { stopPropagation?: () => void }).stopPropagation?.();
+                  onToggleArchivedSessions(ws.id);
+                }}
+                style={(state) => {
+                  const hovered = (state as { hovered?: boolean }).hovered === true;
+                  return [
+                    {
+                      paddingHorizontal: 6,
+                      paddingVertical: 1.5,
+                      borderRadius: 6,
+                      backgroundColor: region.showingArchived
+                        ? withAlpha(c.accent, 0.14)
+                        : hovered
+                          ? withAlpha(c.foreground, 0.08)
+                          : withAlpha(c.foreground, 0.04),
+                    },
+                    webCursor("pointer"),
+                  ];
+                }}
+              >
+                <Text
+                  style={{
+                    color: region.showingArchived ? c.accent : c.foregroundMuted,
+                    fontSize: 10.5,
+                    fontWeight: region.showingArchived ? "600" : "400",
+                  }}
+                >
+                  {region.showingArchived ? `收起 ${region.archivedCount} 归档` : `+${region.hiddenArchived} 归档`}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
+                (+{region.hiddenArchived} 归档)
+              </Text>
+            )
+          ) : null}
           {region.todoTotal > 0 ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
               <Icon name="CheckSquare" size={11} color={region.todoDone === region.todoTotal ? c.statusSuccess : c.foregroundMuted} />
@@ -594,12 +722,17 @@ export const CardView = memo(function CardView({
   theme,
   zoom,
   selected,
+  multiSelected,
+  connectingMode,
   onSelect,
   onDrop,
   onEdit,
+  onInlineSave,
+  onResize,
   onToggleDone,
   onOpenUrl,
   onRecolor,
+  onStartConnect,
   onDuplicate,
   onDetach,
   onDelete,
@@ -608,12 +741,17 @@ export const CardView = memo(function CardView({
   theme: PluginTheme;
   zoom: ZoomLevel;
   selected: boolean;
+  multiSelected?: boolean;
+  connectingMode?: boolean;
   onSelect(cardId: string): void;
   onDrop(key: string, delta: Point): void;
   onEdit(cardId: string): void;
+  onInlineSave(cardId: string, text: string): void;
+  onResize(cardId: string, size: { w: number; h: number }): void;
   onToggleDone(cardId: string): void;
   onOpenUrl(url: string): void;
   onRecolor(cardId: string, color: CardColor): void;
+  onStartConnect(from: ConnectorEndpoint, label: string): void;
   onDuplicate(cardId: string): void;
   onDetach(cardId: string): void;
   onDelete(cardId: string): void;
@@ -622,11 +760,47 @@ export const CardView = memo(function CardView({
   const { card, rect } = layout;
   const key = `card:${card.id}`;
   const regionOffset = useRegionDragOffset(card.workspaceId);
+  const [inlineEditing, setInlineEditing] = useState(false);
+  const [inlineDraft, setInlineDraft] = useState(card.text);
+  const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [contentHeight, setContentHeight] = useState(0);
+  const cardShellRef = useRef<View | null>(null);
+  const lastTap = useRef(0);
+
+  useEffect(() => attachWebHover(cardShellRef.current, setHovered), []);
+
+  const canInline = card.kind === "note" || card.kind === "todo";
+  const startInline = () => {
+    if (!canInline) {
+      onEdit(card.id);
+      return;
+    }
+    setInlineDraft(card.text);
+    setInlineEditing(true);
+  };
+  const commitInline = () => {
+    setInlineEditing(false);
+    const trimmed = inlineDraft.trim();
+    if (trimmed !== card.text) onInlineSave(card.id, trimmed);
+  };
+
   const drag = useDraggable({
-    enabled: true,
+    enabled: !inlineEditing && !connectingMode,
     onTap: () => {
-      if (selected) onEdit(card.id);
-      else onSelect(card.id);
+      if (connectingMode) {
+        onSelect(card.id);
+        return;
+      }
+      const now = Date.now();
+      if (selected && now - lastTap.current < 360) {
+        startInline();
+      } else if (selected) {
+        lastTap.current = now;
+      } else {
+        lastTap.current = now;
+        onSelect(card.id);
+      }
     },
     onDrop: (d) => onDrop(key, d),
   });
@@ -645,30 +819,31 @@ export const CardView = memo(function CardView({
           ? "Master"
           : null;
   const glass = chromeSurface(theme);
+  const displayW = previewSize?.w ?? rect.w;
+  const displayH = previewSize?.h ?? rect.h;
+  const isHighlighted = selected || Boolean(multiSelected);
+  const clipLimit = layout.maxHeight;
+  const canClip = typeof clipLimit === "number" && !inlineEditing && !previewSize;
+  const overflows = canClip && contentHeight > clipLimit + 4;
+  const expanded = hovered || selected || inlineEditing || Boolean(previewSize) || drag.dragging;
+  const isClipped = overflows && !expanded;
+  const shellMaxHeight = overflows ? (isClipped ? clipLimit : Math.max(clipLimit, contentHeight + 6)) : undefined;
 
   return (
     <Animated.View
-      style={[
-        {
-          position: "absolute",
-          left: rect.x,
-          top: rect.y,
-          width: rect.w,
-          minHeight: rect.h,
-          borderRadius: 12,
-          borderWidth: selected ? 2 : 1,
-          borderColor: selected ? c.accent : sourceLabel === "Sidecar" ? withAlpha(c.statusWarning, 0.7) : swatch.border,
-          backgroundColor: swatch.bg,
-          zIndex: drag.dragging ? 34 : selected ? 22 : 8,
-          opacity: card.done ? 0.68 : 1,
-          overflow: "visible",
-          transform: [{ translateX }, { translateY }],
-        },
-        webShadow(drag.dragging ? "lg" : selected ? "md" : "sm"),
-      ]}
+      style={{
+        position: "absolute",
+        left: rect.x,
+        top: rect.y,
+        width: displayW,
+        zIndex: drag.dragging ? 34 : hovered && overflows ? 28 : inlineEditing || selected ? 25 : 8,
+        opacity: card.done ? 0.68 : 1,
+        overflow: "visible",
+        transform: [{ translateX }, { translateY }],
+      }}
     >
       {/* Apple Freeform contextual floating bar right above the selected card */}
-      {selected && !drag.dragging && zoom !== "far" ? (
+      {selected && !multiSelected && !drag.dragging && !inlineEditing && zoom !== "far" ? (
         <View
           style={[
             {
@@ -718,26 +893,71 @@ export const CardView = memo(function CardView({
           })}
           <View style={{ width: 1, height: 14, backgroundColor: c.border, marginHorizontal: 2 }} />
           <IconAction theme={theme} icon="Pencil" label="编辑卡片" onPress={() => onEdit(card.id)} size={13} />
+          <IconAction
+            theme={theme}
+            icon="Link2"
+            label="拉出自由连线"
+            onPress={() =>
+              onStartConnect(
+                { type: "card", id: card.id },
+                card.title || stripMarkdown(card.text).slice(0, 14) || meta.label,
+              )
+            }
+            size={13}
+          />
           <IconAction theme={theme} icon="Copy" label="复制卡片" onPress={() => onDuplicate(card.id)} size={13} />
           {card.workspaceId ? <IconAction theme={theme} icon="ExternalLink" label="移出工作区变为自由卡片" onPress={() => onDetach(card.id)} size={13} /> : null}
           <IconAction theme={theme} icon="Trash2" label="删除卡片" onPress={() => onDelete(card.id)} tint={c.statusDanger} size={13} />
         </View>
       ) : null}
 
-      {/* Top accent strip for sticky notes */}
-      {card.kind === "note" ? (
+      {/* Rounded clipping shell: fades tall workspace-anchored cards above the footer divider and expands on hover */}
+      <View
+        ref={cardShellRef}
+        style={[
+          {
+            width: "100%",
+            minHeight: displayH,
+            maxHeight: shellMaxHeight,
+            borderRadius: 12,
+            borderWidth: isHighlighted || connectingMode ? 2 : 1,
+            borderStyle: connectingMode ? "dashed" : "solid",
+            borderColor: connectingMode
+              ? c.accent
+              : isHighlighted
+                ? c.accent
+                : hovered && overflows
+                  ? withAlpha(swatch.strip, 0.78)
+                  : sourceLabel === "Sidecar"
+                    ? withAlpha(c.statusWarning, 0.7)
+                    : swatch.border,
+            backgroundColor: swatch.bg,
+            overflow: "hidden",
+          },
+          webShadow(drag.dragging || (hovered && overflows) ? "lg" : isHighlighted ? "md" : "sm"),
+          overflows ? webTransition("max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease") : null,
+        ]}
+      >
+        {/* Natural-flow content wrapper measured independently so clip maxHeight never causes layout flicker */}
         <View
-          pointerEvents="none"
-          style={{
-            height: 4,
-            borderTopLeftRadius: 11,
-            borderTopRightRadius: 11,
-            backgroundColor: withAlpha(swatch.strip, 0.72),
+          style={{ flexShrink: 0, minHeight: inlineEditing ? displayH : undefined }}
+          onLayout={(e) => {
+            const h = Math.ceil(e.nativeEvent.layout.height);
+            if (h > 0 && Math.abs(h - contentHeight) >= 2) setContentHeight(h);
           }}
-        />
-      ) : null}
+        >
+          {/* Top accent strip for sticky notes */}
+          {card.kind === "note" ? (
+            <View
+              pointerEvents="none"
+              style={{
+                height: 4,
+                backgroundColor: withAlpha(swatch.strip, 0.72),
+              }}
+            />
+          ) : null}
 
-      <View style={{ padding: 10, gap: 5, flex: 1 }}>
+          <View style={{ padding: 10, gap: 5, flex: inlineEditing ? 1 : undefined }}>
         {/* Header drag handle */}
         <View
           {...drag.panHandlers}
@@ -760,11 +980,45 @@ export const CardView = memo(function CardView({
             </View>
           ) : null}
           <View style={{ flex: 1 }} />
-          {card.agentId ? <Icon name="Link2" size={11} color={c.foregroundMuted} /> : null}
+          {inlineEditing ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={commitInline}
+              style={[{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: c.accent }, webCursor("pointer")]}
+            >
+              <Text style={{ color: c.accentForeground, fontSize: 10, fontWeight: "600" }}>完成</Text>
+            </Pressable>
+          ) : card.agentId ? (
+            <Icon name="Link2" size={11} color={c.foregroundMuted} />
+          ) : null}
         </View>
 
         {/* Body */}
-        {card.kind === "todo" ? (
+        {inlineEditing ? (
+          <TextInput
+            autoFocus
+            multiline={card.kind === "note"}
+            value={inlineDraft}
+            onChangeText={setInlineDraft}
+            onBlur={commitInline}
+            onSubmitEditing={card.kind === "todo" ? commitInline : undefined}
+            placeholder={meta.placeholder}
+            placeholderTextColor={c.foregroundMuted}
+            style={{
+              flex: 1,
+              minHeight: card.kind === "note" ? 88 : 28,
+              color: c.foreground,
+              fontSize: 12.5,
+              lineHeight: 18,
+              padding: 7,
+              borderRadius: 7,
+              backgroundColor: withAlpha(c.surface0, 0.72),
+              borderWidth: 1,
+              borderColor: c.accent,
+              textAlignVertical: "top",
+            }}
+          />
+        ) : card.kind === "todo" ? (
           <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-start" }}>
             <Pressable
               accessibilityRole="checkbox"
@@ -798,7 +1052,7 @@ export const CardView = memo(function CardView({
                 </Text>
               ) : null}
               <Text
-                numberOfLines={3}
+                numberOfLines={card.size ? 12 : 3}
                 style={{
                   color: c.foreground,
                   fontSize: zoom === "far" ? 18 : 13,
@@ -816,24 +1070,38 @@ export const CardView = memo(function CardView({
               {card.filePath || card.title || card.text || "（未指定文件）"}
             </Text>
             {card.filePath && card.text && card.text !== card.filePath ? (
-              <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+              <Text numberOfLines={card.size ? 8 : 2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
                 {card.text}
               </Text>
             ) : null}
           </View>
         ) : (
-          <View {...drag.panHandlers} style={[{ gap: 3 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
+          <View {...drag.panHandlers} style={[{ gap: 4, flex: 1 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
             {card.title ? (
               <Text numberOfLines={1} style={{ color: c.foreground, fontSize: zoom === "far" ? 19 : 13.5, fontWeight: "600" }}>
                 {card.title}
               </Text>
             ) : null}
-            <Text
-              numberOfLines={card.kind === "note" ? 4 : 2}
-              style={{ color: c.foreground, fontSize: zoom === "far" ? 18 : 13, lineHeight: zoom === "far" ? 22 : 18 }}
-            >
-              {card.text || (card.kind === "link" ? card.url ?? "（空链接）" : "（空便签）")}
-            </Text>
+            {card.kind === "note" && zoom !== "far" && card.text.trim() ? (
+              <NoteMarkdown
+                theme={theme}
+                text={card.text}
+                accentColor={swatch.strip}
+                onOpenUrl={onOpenUrl}
+                onToggleTask={(lineIndex) => {
+                  const next = toggleMarkdownTaskLine(card.text, lineIndex);
+                  if (next !== card.text) onInlineSave(card.id, next);
+                }}
+              />
+            ) : (
+              <Text
+                numberOfLines={card.kind === "note" ? (card.size ? 16 : 4) : 2}
+                style={{ color: c.foreground, fontSize: zoom === "far" ? 18 : 13, lineHeight: zoom === "far" ? 22 : 18 }}
+              >
+                {(card.kind === "note" ? stripMarkdown(card.text) : card.text) ||
+                  (card.kind === "link" ? card.url ?? "（空链接）" : "（空便签，双击输入 Markdown）")}
+              </Text>
+            )}
           </View>
         )}
 
@@ -853,7 +1121,71 @@ export const CardView = memo(function CardView({
             <Icon name="ArrowUpRight" size={12} color={c.accent} />
           </Pressable>
         ) : null}
+          </View>
+        </View>
+
+        {/* Bottom gradient veil when clipped above the workspace divider; fades away on hover/select */}
+        {isClipped ? (
+          <View
+            pointerEvents="none"
+            style={[
+              {
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 48,
+                alignItems: "center",
+                justifyContent: "flex-end",
+                paddingBottom: 5,
+              },
+              webBottomFade(withAlpha(swatch.bg, 0.86), swatch.bg),
+            ]}
+          >
+            {Platform.OS !== "web" ? (
+              <View
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 26,
+                  backgroundColor: withAlpha(swatch.bg, 0.9),
+                }}
+              />
+            ) : null}
+            {zoom !== "far" ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 7,
+                  paddingVertical: 1.5,
+                  borderRadius: 999,
+                  backgroundColor: withAlpha(c.surface0, 0.72),
+                  borderWidth: 1,
+                  borderColor: withAlpha(swatch.border, 0.8),
+                }}
+              >
+                <Icon name="ChevronDown" size={10} color={swatch.strip} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 9.5, fontWeight: "500" }}>悬停展开</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </View>
+
+      {/* Freeform bottom-right resize corner handle */}
+      {selected && !multiSelected && !drag.dragging && !inlineEditing && zoom !== "far" ? (
+        <CardResizeHandle
+          theme={theme}
+          width={displayW}
+          height={displayH}
+          onPreview={setPreviewSize}
+          onCommit={(size) => onResize(card.id, size)}
+        />
+      ) : null}
     </Animated.View>
   );
 });
@@ -993,7 +1325,20 @@ export const ControlZone = memo(function ControlZone({
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {masterAgent ? (
-            <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: c.surface0, borderWidth: 1, borderColor: c.border }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 7,
+                paddingVertical: 2.5,
+                borderRadius: 6,
+                backgroundColor: c.surface0,
+                borderWidth: 1,
+                borderColor: c.border,
+              }}
+            >
+              <ModelIcon model={masterAgent.model} provider={masterAgent.provider} size={12} color={c.foreground} />
               <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
                 {prettyModel(masterAgent.model, masterAgent.provider)}
               </Text>

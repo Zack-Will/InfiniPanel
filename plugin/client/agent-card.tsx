@@ -3,8 +3,9 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AgentView, Point } from "../shared/model";
-import { ago, attentionText, clock, dateTime, duration, modelLabel, providerGlyph } from "./format";
+import { ago, attentionText, clock, dateTime, duration, modelLabel } from "./format";
 import { agentTone, type Tone, type TreeNode } from "./layout";
+import { ModelIcon } from "./model-icon";
 import { withAlpha } from "./theme-tokens";
 import { webCursor, webShadow } from "./web";
 
@@ -75,9 +76,9 @@ function Chip({ theme, children, tint, bg }: { theme: PluginTheme; children: Rea
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 4,
+        gap: 5,
         paddingHorizontal: 7,
-        paddingVertical: 2,
+        paddingVertical: 2.5,
         borderRadius: 7,
         backgroundColor: bg ?? theme.colors.surface0,
         borderWidth: 1,
@@ -138,7 +139,6 @@ export const AgentCard = memo(function AgentCard({
   const main = depth === 0;
   const attention = attentionText(agent);
   const kids = childCounts(node.children);
-  const providerTint = agent.provider === "claude" ? withAlpha(c.statusWarning, 0.5) : c.border;
   const left = origin ? rect.x - origin.x : rect.x;
   const top = origin ? rect.y - origin.y : rect.y;
 
@@ -236,10 +236,8 @@ export const AgentCard = memo(function AgentCard({
       {detail ? (
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "nowrap" }}>
-            <Chip theme={theme} tint={providerTint}>
-              <Text style={{ color: agent.provider === "claude" ? c.statusWarning : c.foregroundMuted, fontSize: 11 }}>
-                {providerGlyph(agent.provider)}
-              </Text>
+            <Chip theme={theme}>
+              <ModelIcon model={agent.model} provider={agent.provider} size={13} color={c.foreground} />
               <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, maxWidth: 165 }}>
                 {modelLabel(agent)}
               </Text>

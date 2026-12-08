@@ -228,7 +228,7 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     level: "L1",
     title: "新建卡片",
     description:
-      "在画布上新建一张卡片：note 便签、link 链接（需要 url）、todo 待办、file 文件（建议提供 filePath）。给 workspaceId 时卡片放进该工作区框（x/y 是相对框的坐标），否则是自由卡片（x/y 是画布世界坐标）。不给 x/y 时自动放到不重叠的位置。agentId 可关联到某个 agent。",
+      "在画布上新建一张卡片：note 便签、link 链接（需要 url）、todo 待办、file 文件（建议提供 filePath）。给 workspaceId 时卡片会自动排在该工作区框内 agent 树右侧的独立卡片栏中（x/y 是卡片栏内相对坐标，(0, 0) 绝不会遮挡 agent 卡片）；不给 workspaceId 则是自由卡片（x/y 是画布世界坐标）。不给 x/y 时自动放到不重叠的位置。agentId 可关联到某个 agent。",
     input: z.object({
       kind: CardKindSchema.describe("note | link | todo | file"),
       title: z.string().max(120).optional().describe("可选标题"),

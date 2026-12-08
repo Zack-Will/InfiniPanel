@@ -1,6 +1,6 @@
 /// <reference types="node" />
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   type StoredBoard,
   type View,
 } from "../shared/model";
+import { emitProjectEvent } from "./events";
 
 const PLUGIN_ID = "infinipanel";
 const LOG_LIMIT = 50;
@@ -24,18 +25,41 @@ export function pluginDataDir(): string {
   return join(home, "plugin-data", PLUGIN_ID);
 }
 
-function safeId(projectId: string): string {
-  // Project ids are `prj_<hex>`; refuse anything that could escape the directory.
-  if (!/^[A-Za-z0-9_-]+$/.test(projectId)) throw new Error(`Invalid project id: ${projectId}`);
-  return projectId;
+export function projectStorageKey(projectId: string): string {
+  if (!projectId || !projectId.trim() || projectId.includes("\0")) {
+    throw new Error(`Invalid project id: ${projectId}`);
+  }
+  // Keep plain alphanumeric IDs (e.g. `prj_<hex>`) readable and backwards-compatible.
+  if (/^[A-Za-z0-9_-]+$/.test(projectId)) {
+    return /^p_[0-9a-f]{32}$/.test(projectId)
+      ? `p_${createHash("sha256").update(projectId).digest("hex").slice(0, 32)}`
+      : projectId;
+  }
+  // Directory-backed Paseo projects use absolute paths (e.g. `/home/zack`, `C:\Users\...`) as projectId.
+  // Reject relative or `..`-segment traversal strings, and hash valid absolute paths into a flat safe key.
+  const isAbsolutePath = projectId.startsWith("/") || /^[A-Za-z]:[\\/]/.test(projectId);
+  const hasTraversalSegment = /(^|[\\/])\.\.([\\/]|$)/.test(projectId);
+  if (!isAbsolutePath || hasTraversalSegment) {
+    throw new Error(`Invalid project id: ${projectId}`);
+  }
+  return `p_${createHash("sha256").update(projectId).digest("hex").slice(0, 32)}`;
 }
 
 function boardPath(projectId: string): string {
-  return join(pluginDataDir(), "boards", `${safeId(projectId)}.json`);
+  return join(pluginDataDir(), "boards", `${projectStorageKey(projectId)}.json`);
 }
 
 function historyDir(projectId: string): string {
-  return join(pluginDataDir(), "boards", `${safeId(projectId)}.history`);
+  return join(pluginDataDir(), "boards", `${projectStorageKey(projectId)}.history`);
+}
+
+export async function hasStoredBoard(projectId: string): Promise<boolean> {
+  try {
+    await access(boardPath(projectId));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function writeJson(path: string, value: unknown): Promise<void> {
@@ -66,7 +90,7 @@ export function projectDocument<T>(
   parse: (value: unknown) => T,
   empty: () => T,
 ) {
-  const path = join(pluginDataDir(), folder, `${safeId(projectId)}.json`);
+  const path = join(pluginDataDir(), folder, `${projectStorageKey(projectId)}.json`);
   async function read(): Promise<T> {
     try {
       return parse(JSON.parse(await readFile(path, "utf8")));
@@ -116,9 +140,24 @@ function migrate(raw: unknown): StoredBoard {
 
 export async function listBoardProjectIds(): Promise<string[]> {
   try {
-    const entries = await readdir(join(pluginDataDir(), "boards"), { withFileTypes: true });
-    return entries.filter((entry) => entry.isFile() && /^[A-Za-z0-9_-]+\.json$/.test(entry.name))
-      .map((entry) => entry.name.slice(0, -5));
+    const dir = join(pluginDataDir(), "boards");
+    const entries = await readdir(dir, { withFileTypes: true });
+    const files = entries.filter((entry) => entry.isFile() && /^[A-Za-z0-9_-]+\.json$/.test(entry.name));
+    const ids = await Promise.all(
+      files.map(async (entry) => {
+        try {
+          const parsed = JSON.parse(await readFile(join(dir, entry.name), "utf8")) as { board?: { projectId?: unknown } };
+          if (typeof parsed?.board?.projectId === "string" && parsed.board.projectId.trim()) {
+            return parsed.board.projectId;
+          }
+        } catch {
+          // Ignore malformed board file; fallback below for legacy alphanumeric filenames.
+        }
+        const stem = entry.name.slice(0, -5);
+        return /^p_[0-9a-f]{32}$/.test(stem) ? null : stem;
+      }),
+    );
+    return ids.filter((id): id is string => Boolean(id));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
@@ -148,10 +187,11 @@ async function writeStoredBoard(stored: StoredBoard, previous: StoredBoard | nul
     }
   }
   await writeJson(boardPath(projectId), stored);
+  emitProjectEvent(projectId, "board", stored.revision);
 }
 
-function withLog(board: Board, entry: Omit<LogEntry, "id" | "at">): Board {
-  const log: LogEntry = { id: `l${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date().toISOString(), ...entry };
+function withLog(board: Board, entry: Omit<LogEntry, "id" | "at">, now = Date.now()): Board {
+  const log: LogEntry = { id: `l${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: new Date(now).toISOString(), ...entry };
   return { ...board, log: [...board.log, log].slice(-LOG_LIMIT) };
 }
 
@@ -196,40 +236,71 @@ export function mutateBoard(
   actor: string,
   label: string,
   change: (board: Board) => Board | Promise<Board>,
+  options?: { batchId?: string },
 ): Promise<StoredBoard> {
   return serialized(projectId, async () => {
     const current = await readStoredBoard(projectId);
     if (!current) throw new Error("这个项目还没有画布，请先在 InfiniPanel 中打开它");
     const changed = await change(current.board);
     if (changed === current.board) return current;
-    const next = withLog({ ...changed, projectId }, { actor, label, beforeRevision: current.revision });
+    const { log } = current.board;
+    const previous = log.at(-1);
+    const now = Date.now();
+    const gap = previous ? now - Date.parse(previous.at) : Infinity;
+    const batchId = options?.batchId ?? (actor.startsWith("agent:")
+      ? (previous?.actor === actor && gap >= 0 && gap <= 25_000 ? previous.batchId : null) ?? `b${randomUUID()}`
+      : undefined);
+    const batchCount = batchId ? (log.findLast((entry) => entry.batchId === batchId)?.batchCount ?? 0) + 1 : undefined;
+    const next = withLog({ ...changed, projectId, log }, {
+      actor, label, beforeRevision: current.revision, ...(batchId ? { batchId, batchCount } : {}),
+    }, now);
     const stored: StoredBoard = { revision: current.revision + 1, board: BoardSchema.parse(next) };
     await writeStoredBoard(stored, current);
     return stored;
   });
 }
 
-/** Restore the board content from before a logged change. The log itself is kept and extended. */
-export function revertBoard(projectId: string, logId: string): Promise<StoredBoard> {
+/** Restore a historical revision while retaining the current audit log. */
+function restoreBoard(
+  projectId: string,
+  select: (log: LogEntry[]) => { beforeRevision: number; label: string },
+): Promise<StoredBoard> {
   return serialized(projectId, async () => {
     const current = await readStoredBoard(projectId);
     if (!current) throw new Error("画布不存在");
-    const entry = current.board.log.find((l) => l.id === logId);
-    if (!entry) throw new Error("找不到这条操作记录");
+    const entry = select(current.board.log);
     let before: StoredBoard;
     try {
       before = migrate(JSON.parse(await readFile(join(historyDir(projectId), `${entry.beforeRevision}.json`), "utf8")));
     } catch {
       throw new Error("这条操作太久远，历史已清理，无法撤销");
     }
-    const restored = withLog({ ...before.board, log: current.board.log }, {
+    const restored = withLog({ ...before.board, projectId, log: current.board.log }, {
       actor: "user",
-      label: `撤销「${entry.label}」`,
+      label: entry.label,
       beforeRevision: current.revision,
     });
     const stored: StoredBoard = { revision: current.revision + 1, board: restored };
     await writeStoredBoard(stored, current);
     return stored;
+  });
+}
+
+export function revertBoard(projectId: string, logId: string): Promise<StoredBoard> {
+  return restoreBoard(projectId, (log) => {
+    const entry = log.find((item) => item.id === logId);
+    if (!entry) throw new Error("找不到这条操作记录");
+    return { beforeRevision: entry.beforeRevision, label: `撤销「${entry.label}」` };
+  });
+}
+
+export function revertBatch(projectId: string, batchId: string): Promise<StoredBoard> {
+  return restoreBoard(projectId, (log) => {
+    const entries = log.filter((entry) => entry.batchId === batchId);
+    const first = entries[0];
+    if (!first) throw new Error("找不到这批操作记录");
+    if ((first.batchCount ?? 1) > 1) throw new Error("这批操作太久远，起始记录已清理，无法撤销");
+    return { beforeRevision: first.beforeRevision, label: `撤销批量操作（${entries.length} 处）` };
   });
 }
 

@@ -6,7 +6,7 @@ import type { Board, LogEntry, Point, Snapshot } from "../shared/model";
 import { Dot, toneColor } from "./agent-card";
 import { workspaceTone, type CanvasLayout, type Rect } from "./layout";
 import { chromeSurface, withAlpha } from "./theme-tokens";
-import type { ViewState, ZoomLevel } from "./viewport";
+import type { CanvasToolMode, ViewState, ZoomLevel } from "./viewport";
 import { webCursor, webGlass, webShadow } from "./web";
 
 export type DockItemKind = "workspace" | "note" | "todo" | "link" | "file" | "section";
@@ -109,6 +109,8 @@ function DockButton({
 }) {
   const c = theme.colors;
   const moved = useRef(false);
+  const cbs = useRef({ kind: item.kind, onGhost, onDrop, onTap });
+  cbs.current = { kind: item.kind, onGhost, onDrop, onTap };
   const responder = useMemo(
     () =>
       PanResponder.create({
@@ -119,17 +121,17 @@ function DockButton({
         onPanResponderMove: (e, g) => {
           if (!moved.current && Math.hypot(g.dx, g.dy) < DRAG_SLOP) return;
           moved.current = true;
-          onGhost({ kind: item.kind, pageX: e.nativeEvent.pageX, pageY: e.nativeEvent.pageY });
+          cbs.current.onGhost({ kind: cbs.current.kind, pageX: e.nativeEvent.pageX, pageY: e.nativeEvent.pageY });
         },
         onPanResponderRelease: (e) => {
-          onGhost(null);
-          if (moved.current) onDrop(item.kind, e.nativeEvent.pageX, e.nativeEvent.pageY);
-          else onTap(item.kind);
+          cbs.current.onGhost(null);
+          if (moved.current) cbs.current.onDrop(cbs.current.kind, e.nativeEvent.pageX, e.nativeEvent.pageY);
+          else cbs.current.onTap(cbs.current.kind);
         },
-        onPanResponderTerminate: () => onGhost(null),
+        onPanResponderTerminate: () => cbs.current.onGhost(null),
         onPanResponderTerminationRequest: () => false,
       }),
-    [item.kind, onGhost, onDrop, onTap],
+    [],
   );
 
   return (
@@ -161,11 +163,17 @@ export function FloatingTopBar({
   projectName,
   viewMode,
   onChangeViewMode,
+  toolMode,
+  onChangeToolMode,
+  connectionState,
   onSwitchProject,
   stats,
   onJumpNeeds,
   undoLabel,
   onUndo,
+  todoPending,
+  todoOpen,
+  onToggleTodo,
   inboxUnread,
   inboxOpen,
   onToggleInbox,
@@ -182,11 +190,17 @@ export function FloatingTopBar({
   projectName: string;
   viewMode: "canvas" | "outline";
   onChangeViewMode(mode: "canvas" | "outline"): void;
+  toolMode: CanvasToolMode;
+  onChangeToolMode(mode: CanvasToolMode): void;
+  connectionState: "live" | "polling";
   onSwitchProject(): void;
   stats: { running: number; needs: number };
   onJumpNeeds(): void;
   undoLabel: string | null;
   onUndo(): void;
+  todoPending: number;
+  todoOpen: boolean;
+  onToggleTodo(): void;
   inboxUnread: number;
   inboxOpen: boolean;
   onToggleInbox(): void;
@@ -323,13 +337,44 @@ export function FloatingTopBar({
                 <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{stats.running}</Text>
               </View>
             ) : null}
+            {connectionState === "live" ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginLeft: 4, paddingHorizontal: 5 }}>
+                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.statusSuccess }} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>实时</Text>
+              </View>
+            ) : null}
           </>
         ) : null}
       </View>
 
-      {/* Center floating Apple Freeform Creation Dock (desktop canvas mode) */}
+      {/* Center floating Apple Freeform Creation & Tool Dock (desktop canvas mode) */}
       {!compact && viewMode === "canvas" ? (
         <View style={pillBox}>
+          <View style={{ flexDirection: "row", backgroundColor: withAlpha(c.surface0, 0.8), borderRadius: 9, padding: 2 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="抓手平移工具"
+              onPress={() => onChangeToolMode("pan")}
+              style={[
+                { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, backgroundColor: toolMode === "pan" ? c.surface2 : "transparent" },
+                webCursor("pointer"),
+              ]}
+            >
+              <Icon name="Hand" size={14} color={toolMode === "pan" ? c.accent : c.foregroundMuted} />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="框选多选工具（也可按住 Shift 拖动）"
+              onPress={() => onChangeToolMode("select")}
+              style={[
+                { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, backgroundColor: toolMode === "select" ? c.surface2 : "transparent" },
+                webCursor("pointer"),
+              ]}
+            >
+              <Icon name="MousePointer" size={14} color={toolMode === "select" ? c.accent : c.foregroundMuted} />
+            </Pressable>
+          </View>
+          <View style={{ width: 1, height: 18, backgroundColor: c.border, marginHorizontal: 2 }} />
           {DOCK_ITEMS.map((item) => (
             <DockButton
               key={item.kind}
@@ -359,6 +404,15 @@ export function FloatingTopBar({
         {!compact ? (
           <PillButton theme={theme} icon="Sliders" label="整理" active={organizeOpen} onPress={onToggleOrganize} />
         ) : null}
+        <PillButton
+          theme={theme}
+          icon="CheckSquare"
+          label={compact ? undefined : "待办"}
+          active={todoOpen}
+          badge={todoPending}
+          badgeTone="accent"
+          onPress={onToggleTodo}
+        />
         <PillButton theme={theme} icon="Inbox" label={compact ? undefined : "Inbox"} active={inboxOpen} badge={inboxUnread} onPress={onToggleInbox} />
         {!compact ? <PillButton theme={theme} icon="Settings" onPress={onOpenSettings} /> : null}
       </View>
@@ -706,6 +760,7 @@ export function AgentChangeToast({
   actorName,
   compact,
   onRevert,
+  onRevertBatch,
   onOpenLog,
   onDismiss,
 }: {
@@ -714,12 +769,14 @@ export function AgentChangeToast({
   actorName: string;
   compact: boolean;
   onRevert(logId: string): void;
+  onRevertBatch(batchId: string): void;
   onOpenLog(): void;
   onDismiss(logId: string): void;
 }) {
   if (!entry) return null;
   const c = theme.colors;
   const glass = chromeSurface(theme);
+  const isBatch = Boolean(entry.batchId && (entry.batchCount ?? 1) > 1);
   return (
     <View
       pointerEvents="box-none"
@@ -738,7 +795,7 @@ export function AgentChangeToast({
             flexDirection: "row",
             alignItems: "center",
             gap: 10,
-            maxWidth: 520,
+            maxWidth: 560,
             paddingHorizontal: 14,
             paddingVertical: 9,
             borderRadius: 999,
@@ -752,10 +809,14 @@ export function AgentChangeToast({
       >
         <Icon name="Sparkles" size={14} color={c.accent} />
         <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, flexShrink: 1 }}>
-          {actorName}：{entry.label}
+          {isBatch ? `${actorName} 批量修改 ${entry.batchCount} 处 · ${entry.label}` : `${actorName}：${entry.label}`}
         </Text>
-        <Pressable accessibilityRole="button" onPress={() => onRevert(entry.id)} style={webCursor("pointer")}>
-          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>撤销</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => (isBatch && entry.batchId ? onRevertBatch(entry.batchId) : onRevert(entry.id))}
+          style={webCursor("pointer")}
+        >
+          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>{isBatch ? "整批撤销" : "撤销"}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={onOpenLog} style={webCursor("pointer")}>
           <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>历史</Text>

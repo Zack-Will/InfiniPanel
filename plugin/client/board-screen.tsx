@@ -10,9 +10,11 @@ import {
   inboxMarkReadRpc,
   masterDispatchRpc,
   masterOrganizeRpc,
+  permissionRespondRpc,
   sidecarReportsRpc,
   sidecarRunNowRpc,
   sidecarStatusRpc,
+  type BoardEvent,
   type InboxItem,
   type SidecarReport,
   type SidecarStatus,
@@ -25,10 +27,15 @@ import {
   type Card,
   type CardColor,
   type CardKind,
+  type Connector,
+  type ConnectorEndpoint,
   type Point,
   type Section,
 } from "../shared/model";
+import { toggleMarkdownTaskLine } from "../shared/markdown";
 import { masterStartRpc, masterStatusRpc, type MasterStatus } from "../shared/orchestration";
+import { collectTodos } from "../shared/todos";
+import { AgentChatDrawer } from "./chat-drawer";
 import { ArchiveView, BandLabelView, CardView, ControlZone, RegionView, SectionView, VisualLinksLayer } from "./elements";
 import {
   AgentChangeToast,
@@ -40,6 +47,7 @@ import {
   QuickSearchModal,
   type DockItemKind,
 } from "./floating-chrome";
+import { ConnectingBanner, MultiSelectBar } from "./freeform-tools";
 import { ImportWizard } from "./import-wizard";
 import { InboxDrawer, type InboxTab } from "./inbox-drawer";
 import {
@@ -47,16 +55,20 @@ import {
   computeLayout,
   computeVisualLinks,
   freeSpot,
+  rectsIntersect,
   regionAt,
   trayWorkspaces,
   type CanvasLayout,
   type Rect,
 } from "./layout";
+import { NoteMarkdown } from "./note-markdown";
 import { CompactFocusView, OutlineView } from "./outline-view";
+import type { PermissionRespondHandler } from "./permission-banner";
 import { ProjectSettingsModal } from "./settings-screen";
 import { CARD_COLORS, CARD_KIND_META, cardSwatch, withAlpha } from "./theme-tokens";
+import { TodoHubDrawer } from "./todo-drawer";
 import { useBoard } from "./use-board";
-import { Viewport, type ViewportHandle, type ViewState, type ZoomLevel } from "./viewport";
+import { Viewport, type CanvasToolMode, type ViewportHandle, type ViewState, type ZoomLevel } from "./viewport";
 import { attachCanvasHotkeys, webCursor } from "./web";
 
 function clampPoint(p: Point): Point {
@@ -179,25 +191,31 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const projectId = params.projectId ?? "";
     const c = theme.colors;
     const toast = useToast();
-    const state = useBoard(projectId);
-    const { board, snapshot, error, update, undo, revert, refresh } = state;
 
     const viewport = useRef<ViewportHandle>(null);
     const [viewMode, setViewMode] = useState<"canvas" | "outline">("canvas");
+    const [toolMode, setToolMode] = useState<CanvasToolMode>("pan");
     const [focusWsId, setFocusWsId] = useState<string | null>(null);
+    const [chatAgentId, setChatAgentId] = useState<string | null>(null);
     const [zoom, setZoom] = useState<ZoomLevel>("mid");
     const [scale, setScale] = useState(0.85);
     const [viewState, setViewState] = useState<ViewState>({ x: 40, y: 88, scale: 0.85 });
     const [minimapOpen, setMinimapOpen] = useState(false);
     const [showWires, setShowWires] = useState(false);
 
+    // Selection, multi-select & Freeform custom connector states
     const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
     const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
+    const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
+    const [multiCards, setMultiCards] = useState<string[]>([]);
+    const [multiRegions, setMultiRegions] = useState<string[]>([]);
+    const [connectingFrom, setConnectingFrom] = useState<{ endpoint: ConnectorEndpoint; label: string } | null>(null);
 
     const [wizardOpen, setWizardOpen] = useState(false);
     const [organizeOpen, setOrganizeOpen] = useState(false);
     const [inboxOpen, setInboxOpen] = useState(false);
     const [inboxTab, setInboxTab] = useState<InboxTab>("inbox");
+    const [todoOpen, setTodoOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [compactAddOpen, setCompactAddOpen] = useState(false);
@@ -228,20 +246,81 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const getInbox = useRpc(inboxListRpc);
     const markInboxRead = useRpc(inboxMarkReadRpc);
     const runInboxAction = useRpc(inboxActionRpc);
+    const respondPermission = useRpc(permissionRespondRpc);
 
-    const layout: CanvasLayout | null = useMemo(() => (board && snapshot ? computeLayout(board, snapshot) : null), [board, snapshot]);
+    const refreshOrchestration = useCallback(() => {
+      if (!projectId) return;
+      getMaster({ projectId })
+        .then((m) => {
+          setMaster(m);
+          setMasterError(null);
+        })
+        .catch((e: unknown) => setMasterError(`编排模块不可用：${e instanceof Error ? e.message : String(e)}`));
+      getSidecar({ projectId })
+        .then((s) => setSidecar(s))
+        .catch(() => undefined);
+      getInbox({ projectId, includeRead: true })
+        .then((res) => {
+          setInboxItems(res.items);
+          setInboxUnread(res.unreadCount);
+        })
+        .catch(() => undefined);
+    }, [projectId, getMaster, getSidecar, getInbox]);
+
+    const handleRealtimeEvent = useCallback(
+      (event: BoardEvent) => {
+        if (event.kind === "board" || event.kind === "inbox" || event.kind === "sidecar" || event.kind === "snapshot") {
+          refreshOrchestration();
+        }
+      },
+      [refreshOrchestration],
+    );
+
+    const state = useBoard(projectId, handleRealtimeEvent);
+    const { board, snapshot, error, update, undo, revert, revertBatch, refresh } = state;
+
+    const [expandedArchivedWs, setExpandedArchivedWs] = useState<Set<string>>(() => new Set());
+    const toggleWorkspaceArchivedSessions = useCallback((workspaceId: string) => {
+      setExpandedArchivedWs((prev) => {
+        const next = new Set(prev);
+        if (next.has(workspaceId)) next.delete(workspaceId);
+        else next.add(workspaceId);
+        return next;
+      });
+    }, []);
+
+    const layout: CanvasLayout | null = useMemo(
+      () => (board && snapshot ? computeLayout(board, snapshot, { expandedArchivedWs }) : null),
+      [board, snapshot, expandedArchivedWs],
+    );
     const layoutRef = useRef(layout);
     layoutRef.current = layout;
     const hasLayout = layout !== null;
     const tray = useMemo(() => (board && snapshot ? trayWorkspaces(board, snapshot) : []), [board, snapshot]);
+    const todoSummary = useMemo(
+      () =>
+        board && snapshot
+          ? collectTodos(board, snapshot)
+          : { groups: [], total: 0, done: 0, pending: 0, cardTotal: 0, cardPending: 0, noteTaskTotal: 0, noteTaskPending: 0 },
+      [board, snapshot],
+    );
+
+    const clearAllSelections = useCallback(() => {
+      setSelectedCardId(null);
+      setSelectedRegionId(null);
+      setSelectedConnectorId(null);
+      setMultiCards([]);
+      setMultiRegions([]);
+      setConnectingFrom(null);
+    }, []);
 
     // Remember this project and restore its last view.
     useEffect(() => {
       if (!projectId) return;
       viewReady.current = "pending";
-      setSelectedCardId(null);
-      setSelectedRegionId(null);
+      clearAllSelections();
       setFocusWsId(null);
+      setChatAgentId(null);
       void setPrefs({ lastProjectId: projectId }).catch(() => undefined);
       getPrefs({})
         .then((prefs) => {
@@ -254,9 +333,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           }
         })
         .catch(() => undefined);
-    }, [projectId, getPrefs, setPrefs]);
+    }, [projectId, getPrefs, setPrefs, clearAllSelections]);
 
-    // First visit without a saved view: fit once when layout first arrives (no reset on 4s polls).
+    // First visit without a saved view: fit once when layout first arrives.
     useEffect(() => {
       if (!hasLayout || viewReady.current !== "pending") return;
       const timer = setTimeout(() => {
@@ -292,34 +371,16 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       [projectId, setPrefs],
     );
 
-    // Poll orchestration status (Master, Sidecar, Inbox) only while app is active.
-    const refreshOrchestration = useCallback(() => {
-      if (!projectId) return;
-      getMaster({ projectId })
-        .then((m) => {
-          setMaster(m);
-          setMasterError(null);
-        })
-        .catch((e: unknown) => setMasterError(`编排模块不可用：${e instanceof Error ? e.message : String(e)}`));
-      getSidecar({ projectId })
-        .then((s) => setSidecar(s))
-        .catch(() => undefined);
-      getInbox({ projectId, includeRead: true })
-        .then((res) => {
-          setInboxItems(res.items);
-          setInboxUnread(res.unreadCount);
-        })
-        .catch(() => undefined);
-    }, [projectId, getMaster, getSidecar, getInbox]);
-
+    // Poll orchestration status as fallback / safety net only while app is active.
     useEffect(() => {
       let timer: ReturnType<typeof setTimeout> | null = null;
       let active = AppState.currentState === "active";
       let stopped = false;
+      const interval = state.connectionState === "live" ? 25000 : 12000;
       const loop = () => {
         if (stopped) return;
         if (active) refreshOrchestration();
-        timer = setTimeout(loop, 12000);
+        timer = setTimeout(loop, interval);
       };
       loop();
       const sub = AppState.addEventListener("change", (st) => {
@@ -331,7 +392,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         if (timer) clearTimeout(timer);
         sub.remove();
       };
-    }, [refreshOrchestration]);
+    }, [refreshOrchestration, state.connectionState]);
 
     useEffect(() => {
       if (!inboxOpen || inboxTab !== "sidecar" || !projectId) return;
@@ -340,15 +401,38 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         .catch(() => undefined);
     }, [inboxOpen, inboxTab, projectId, getSidecarReports]);
 
-    const openAgent = useCallback(
+    const openAgentFullscreen = useCallback(
       (agentId: string) => {
         if (navigation) navigation.openAgent({ agentId, serverId: host.id });
         else toast.show("当前 Paseo 版本不支持从插件跳转");
       },
       [navigation, host.id, toast],
     );
+
+    // Clicking an agent opens the right-side Cockpit Chat Drawer on desktop so you stay on the canvas!
+    const openAgentDrawer = useCallback((agentId: string) => {
+      setOrganizeOpen(false);
+      setInboxOpen(false);
+      setTodoOpen(false);
+      setChatAgentId(agentId);
+    }, []);
+
     const openWorkspace = useCallback((workspaceId: string) => navigation?.openWorkspace({ workspaceId, serverId: host.id }), [navigation, host.id]);
     const openUrl = useCallback((url: string) => void openExternalUrl(url).catch(() => toast.error("无法打开链接")), [toast]);
+
+    const handleRespondPermission: PermissionRespondHandler = useCallback(
+      async ({ agentId, requestId, behavior, selectedActionId }) => {
+        try {
+          const res = await respondPermission({ projectId, agentId, requestId, behavior, selectedActionId });
+          toast.show(res.message ?? (res.ok ? "已处理权限请求" : "处理失败"), { variant: res.ok ? "success" : "warning" });
+          refresh();
+          refreshOrchestration();
+        } catch (e) {
+          toast.error(`权限处理失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+      },
+      [projectId, respondPermission, toast, refresh, refreshOrchestration],
+    );
 
     const onStartMaster = useCallback(() => {
       setMasterBusy(true);
@@ -358,13 +442,13 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           setMaster(m);
           setMasterBusy(false);
           refresh();
-          if (m.agentId) openAgent(m.agentId);
+          if (m.agentId) openAgentDrawer(m.agentId);
         })
         .catch((e: unknown) => {
           setMasterBusy(false);
           setMasterError(`启动失败：${e instanceof Error ? e.message : String(e)}`);
         });
-    }, [projectId, startMaster, openAgent, refresh]);
+    }, [projectId, startMaster, openAgentDrawer, refresh]);
 
     const onMasterOrganize = useCallback(() => {
       setMasterBusy(true);
@@ -394,6 +478,160 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         });
     }, [projectId, runSidecarNow, toast, refreshOrchestration]);
 
+    // ---------- Freeform Connectors ----------
+
+    const finishConnect = useCallback(
+      (target: ConnectorEndpoint) => {
+        if (!connectingFrom) return;
+        const from = connectingFrom.endpoint;
+        setConnectingFrom(null);
+        if (from.type === target.type && from.id === target.id) return;
+        update((b) => {
+          const existing = b.connectors ?? [];
+          const dup = existing.some(
+            (x) =>
+              (x.from.type === from.type && x.from.id === from.id && x.to.type === target.type && x.to.id === target.id) ||
+              (x.from.type === target.type && x.from.id === target.id && x.to.type === from.type && x.to.id === from.id),
+          );
+          if (dup) return b;
+          const next: Connector = { id: newId("ln"), from, to: target, kind: "custom", label: null };
+          return { ...b, connectors: [...existing, next] };
+        }, "添加连线");
+      },
+      [connectingFrom, update],
+    );
+
+    const deleteConnector = useCallback(
+      (connectorId: string) => {
+        update((b) => ({ ...b, connectors: (b.connectors ?? []).filter((x) => x.id !== connectorId) }), "删除连线");
+        setSelectedConnectorId((cur) => (cur === connectorId ? null : cur));
+      },
+      [update],
+    );
+
+    // ---------- Marquee Multi-Select & Batch Operations ----------
+
+    const onMarqueeSelect = useCallback((worldRect: Rect) => {
+      const current = layoutRef.current;
+      if (!current) return;
+      const cardsHit = current.cards.filter((cl) => rectsIntersect(worldRect, cl.rect)).map((cl) => cl.card.id);
+      const regionsHit = current.regions
+        .filter((r) => !r.workspace.archived && rectsIntersect(worldRect, r.rect))
+        .map((r) => r.workspace.id);
+      setSelectedCardId(cardsHit.length === 1 && regionsHit.length === 0 ? cardsHit[0] : null);
+      setSelectedRegionId(regionsHit.length === 1 && cardsHit.length === 0 ? regionsHit[0] : null);
+      setSelectedConnectorId(null);
+      setMultiCards(cardsHit.length + regionsHit.length >= 2 ? cardsHit : []);
+      setMultiRegions(cardsHit.length + regionsHit.length >= 2 ? regionsHit : []);
+    }, []);
+
+    const batchRecolorCards = useCallback(
+      (color: CardColor) => {
+        const picked = new Set(multiCards);
+        if (!picked.size) return;
+        const now = new Date().toISOString();
+        update(
+          (b) => ({ ...b, cards: b.cards.map((x) => (picked.has(x.id) ? { ...x, color, updatedAt: now } : x)) }),
+          `批量更改 ${picked.size} 张卡片颜色`,
+        );
+      },
+      [multiCards, update],
+    );
+
+    const batchDeleteCards = useCallback(() => {
+      const picked = new Set(multiCards);
+      if (!picked.size) return;
+      update(
+        (b) => ({
+          ...b,
+          cards: b.cards.filter((x) => !picked.has(x.id)),
+          connectors: b.connectors?.filter(
+            (ln) => !(ln.from.type === "card" && picked.has(ln.from.id)) && !(ln.to.type === "card" && picked.has(ln.to.id)),
+          ),
+        }),
+        `批量删除 ${picked.size} 张卡片`,
+      );
+      setMultiCards([]);
+    }, [multiCards, update]);
+
+    const alignSelected = useCallback(
+      (mode: "left" | "top" | "stack") => {
+        const current = layoutRef.current;
+        if (!current) return;
+        const cardSet = new Set(multiCards);
+        const regionSet = new Set(multiRegions);
+        const freeCards = current.cards.filter((cl) => cardSet.has(cl.card.id) && !cl.card.workspaceId);
+        const regs = current.regions.filter((r) => regionSet.has(r.workspace.id));
+        const allRects = [...freeCards.map((x) => x.rect), ...regs.map((x) => x.rect)];
+        if (allRects.length < 2) return;
+        const minX = Math.min(...allRects.map((r) => r.x));
+        const minY = Math.min(...allRects.map((r) => r.y));
+        const now = new Date().toISOString();
+
+        update((b) => {
+          const nextRegions = { ...b.regions };
+          const nextCards = b.cards.map((x) => ({ ...x }));
+          if (mode === "left") {
+            for (const cl of freeCards) {
+              const target = nextCards.find((x) => x.id === cl.card.id);
+              if (target) {
+                target.pos = clampPoint({ x: minX, y: cl.rect.y });
+                target.updatedAt = now;
+              }
+            }
+            for (const r of regs) {
+              nextRegions[r.workspace.id] = { pos: clampPoint({ x: minX, y: r.rect.y }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+            }
+          } else if (mode === "top") {
+            for (const cl of freeCards) {
+              const target = nextCards.find((x) => x.id === cl.card.id);
+              if (target) {
+                target.pos = clampPoint({ x: cl.rect.x, y: minY });
+                target.updatedAt = now;
+              }
+            }
+            for (const r of regs) {
+              nextRegions[r.workspace.id] = { pos: clampPoint({ x: r.rect.x, y: minY }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+            }
+          } else {
+            const ordered = [
+              ...freeCards.map((cl) => ({ kind: "card" as const, id: cl.card.id, rect: cl.rect })),
+              ...regs.map((r) => ({ kind: "region" as const, id: r.workspace.id, rect: r.rect })),
+            ].sort((a, b2) => a.rect.y - b2.rect.y);
+            let cursorY = minY;
+            for (const item of ordered) {
+              if (item.kind === "card") {
+                const target = nextCards.find((x) => x.id === item.id);
+                if (target) {
+                  target.pos = clampPoint({ x: minX, y: cursorY });
+                  target.updatedAt = now;
+                }
+              } else {
+                nextRegions[item.id] = { pos: clampPoint({ x: minX, y: cursorY }), collapsed: b.regions[item.id]?.collapsed ?? false };
+              }
+              cursorY += item.rect.h + 20;
+            }
+          }
+          return { ...b, regions: nextRegions, cards: nextCards };
+        }, mode === "left" ? "左对齐元素" : mode === "top" ? "顶对齐元素" : "纵排整理元素");
+      },
+      [multiCards, multiRegions, update],
+    );
+
+    const groupSelectedRegions = useCallback(() => {
+      if (!multiRegions.length) return;
+      setDialog({
+        kind: "section",
+        sectionId: null,
+        title: "",
+        color: "blue",
+        workspaceIds: [...multiRegions],
+        pos: null,
+      });
+      setMultiCards([]);
+      setMultiRegions([]);
+    }, [multiRegions]);
+
     // ---------- Drag & drop ----------
 
     const onDrop = useCallback(
@@ -410,10 +648,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           if (!sec) return;
           const pos = clampPoint({ x: sec.rect.x + delta.x, y: sec.rect.y + delta.y });
           update(
-            (b) => ({
-              ...b,
-              sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos } : s)),
-            }),
+            (b) => ({ ...b, sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos } : s)) }),
             `移动分区「${sec.section.title}」`,
           );
           return;
@@ -518,6 +753,24 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       [board],
     );
 
+    const inlineSaveCard = useCallback(
+      (cardId: string, text: string) =>
+        update(
+          (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, text, updatedAt: new Date().toISOString() } : x)) }),
+          "编辑卡片内容",
+        ),
+      [update],
+    );
+
+    const resizeCard = useCallback(
+      (cardId: string, size: { w: number; h: number }) =>
+        update(
+          (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, size, updatedAt: new Date().toISOString() } : x)) }),
+          "调整卡片大小",
+        ),
+      [update],
+    );
+
     const toggleDone = useCallback(
       (cardId: string) =>
         update(
@@ -576,7 +829,16 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
 
     const deleteCard = useCallback(
       (cardId: string) => {
-        update((b) => ({ ...b, cards: b.cards.filter((x) => x.id !== cardId) }), "删除卡片");
+        update(
+          (b) => ({
+            ...b,
+            cards: b.cards.filter((x) => x.id !== cardId),
+            connectors: b.connectors?.filter(
+              (ln) => !(ln.from.type === "card" && ln.from.id === cardId) && !(ln.to.type === "card" && ln.to.id === cardId),
+            ),
+          }),
+          "删除卡片",
+        );
         setSelectedCardId((cur) => (cur === cardId ? null : cur));
       },
       [update],
@@ -647,9 +909,75 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const focusRectOnCanvas = useCallback((rect: Rect, selectCard?: string) => {
       setViewMode("canvas");
       setFocusWsId(null);
-      if (selectCard) setSelectedCardId(selectCard);
+      if (selectCard) {
+        setSelectedCardId(selectCard);
+        setSelectedRegionId(null);
+        setSelectedConnectorId(null);
+      }
       setTimeout(() => viewport.current?.focusRect(rect), 40);
     }, []);
+
+    const locateCardOnCanvas = useCallback(
+      (cardId: string) => {
+        const current = layoutRef.current;
+        if (!current || !board || !snapshot) return;
+        const direct = current.cards.find((c) => c.card.id === cardId);
+        if (direct) {
+          focusRectOnCanvas(direct.rect, cardId);
+          return;
+        }
+        const card = board.cards.find((c) => c.id === cardId);
+        if (!card) return;
+        if (card.workspaceId) {
+          const ws = snapshot.workspaces.find((w) => w.id === card.workspaceId);
+          const wsId = card.workspaceId;
+          const regionState = board.regions[wsId];
+          const needsUncollapse = Boolean(regionState?.collapsed) || (board.collapseDone && ws?.status === "done");
+          const needsArchiveOpen = Boolean(ws?.archived && !board.showArchived);
+          if (needsUncollapse || needsArchiveOpen) {
+            const nextBoard: Board = {
+              ...board,
+              showArchived: needsArchiveOpen ? true : board.showArchived,
+              collapseDone: board.collapseDone && ws?.status === "done" ? false : board.collapseDone,
+              regions: {
+                ...board.regions,
+                [wsId]: { pos: regionState?.pos ?? null, collapsed: false },
+              },
+            };
+            update(() => nextBoard, "展开工作区以定位待办");
+            const nextLayout = computeLayout(nextBoard, snapshot, { expandedArchivedWs });
+            const revealed = nextLayout.cards.find((c) => c.card.id === cardId);
+            if (revealed) {
+              focusRectOnCanvas(revealed.rect, cardId);
+              return;
+            }
+          }
+          const reg = current.regions.find((r) => r.workspace.id === wsId);
+          if (reg) {
+            focusRectOnCanvas(reg.rect, cardId);
+            return;
+          }
+          toast.show("该待办所属工作区当前未加入画布", { variant: "info" });
+        }
+      },
+      [board, snapshot, expandedArchivedWs, focusRectOnCanvas, update, toast],
+    );
+
+    const toggleNoteTaskDone = useCallback(
+      (cardId: string, lineIndex: number) => {
+        const now = new Date().toISOString();
+        update(
+          (b) => ({
+            ...b,
+            cards: b.cards.map((c) =>
+              c.id === cardId ? { ...c, text: toggleMarkdownTaskLine(c.text, lineIndex), updatedAt: now } : c,
+            ),
+          }),
+          "切换便签任务",
+        );
+      },
+      [update],
+    );
 
     const jumpToNeeds = useCallback(() => {
       const current = layoutRef.current;
@@ -684,18 +1012,33 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         onSearch: () => setSearchOpen(true),
         onToggleOutline: () => setViewMode((m) => (m === "canvas" ? "outline" : "canvas")),
         onDelete: () => {
-          if (selectedCardId && dialog.kind === "none") deleteCard(selectedCardId);
+          if (dialog.kind !== "none") return;
+          if (selectedConnectorId) deleteConnector(selectedConnectorId);
+          else if (multiCards.length > 0) batchDeleteCards();
+          else if (selectedCardId) deleteCard(selectedCardId);
         },
         onEscape: () => {
-          setSelectedCardId(null);
-          setSelectedRegionId(null);
+          clearAllSelections();
           setOrganizeOpen(false);
           setInboxOpen(false);
+          setTodoOpen(false);
           setSearchOpen(false);
+          setChatAgentId(null);
           setDialog({ kind: "none" });
         },
       });
-    }, [state.undoLabel, undo, selectedCardId, dialog.kind, deleteCard]);
+    }, [
+      state.undoLabel,
+      undo,
+      selectedCardId,
+      selectedConnectorId,
+      multiCards.length,
+      dialog.kind,
+      deleteCard,
+      deleteConnector,
+      batchDeleteCards,
+      clearAllSelections,
+    ]);
 
     if (!projectId) return <Message theme={theme} text="缺少项目参数，请从项目列表进入。" />;
     if (!board || !snapshot || !layout) return error ? <Message theme={theme} text={`加载失败：${error}`} /> : <Loading />;
@@ -708,6 +1051,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     };
 
     const masterAgent = master?.agentId ? (snapshot.agents.find((a) => a.id === master.agentId) ?? null) : null;
+    const chatAgent = chatAgentId ? (snapshot.agents.find((a) => a.id === chatAgentId) ?? null) : null;
+    const chatWorkspaceName = chatAgent?.workspaceId
+      ? (snapshot.workspaces.find((w) => w.id === chatAgent.workspaceId)?.name ?? null)
+      : null;
+
     const agentChange = state.agentChanges.at(-1) ?? null;
     const actorName = (actor: string) => {
       const id = actor.slice("agent:".length);
@@ -716,10 +1064,12 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     };
 
     const selectedCard = selectedCardId ? board.cards.find((x) => x.id === selectedCardId) ?? null : null;
-    const visualLinks = computeVisualLinks(layout, selectedCardId, showWires);
+    const visualLinks = computeVisualLinks(layout, selectedCardId, showWires, board.connectors ?? []);
     const liveWorkspaces = snapshot.workspaces.filter((w) => !w.archived && w.id !== board.controlWorkspaceId);
-
     const focusedRegion = focusWsId ? layout.regions.find((r) => r.workspace.id === focusWsId) ?? null : null;
+    const multiCardSet = new Set(multiCards);
+    const multiRegionSet = new Set(multiRegions);
+    const hasMulti = multiCards.length + multiRegions.length >= 2;
 
     return (
       <View style={{ flex: 1, backgroundColor: c.surface0 }}>
@@ -731,7 +1081,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             cards={board.cards.filter((x) => x.workspaceId === focusedRegion.workspace.id)}
             onBack={() => setFocusWsId(null)}
             onOpenWorkspace={openWorkspace}
-            onOpenAgent={openAgent}
+            onOpenAgent={openAgentDrawer}
             onToggleTodo={toggleDone}
             onEditCard={editCard}
             onAddTodo={() => openQuickAddInWorkspace(focusedRegion.workspace.id)}
@@ -745,17 +1095,28 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 ref={viewport}
                 background={c.surface0}
                 dotColor={withAlpha(c.foregroundMuted, 0.24)}
+                accentColor={c.accent}
+                toolMode={toolMode}
                 onZoomLevel={setZoom}
                 onScale={setScale}
                 onViewChange={onViewChange}
+                onMarqueeSelect={onMarqueeSelect}
                 onBackgroundTap={() => {
-                  setSelectedCardId(null);
-                  setSelectedRegionId(null);
+                  clearAllSelections();
                   setOrganizeOpen(false);
                   setInboxOpen(false);
                 }}
               >
-                <VisualLinksLayer links={visualLinks} theme={theme} />
+                <VisualLinksLayer
+                  links={visualLinks}
+                  theme={theme}
+                  selectedConnectorId={selectedConnectorId}
+                  onSelectConnector={(id) => {
+                    clearAllSelections();
+                    setSelectedConnectorId(id);
+                  }}
+                  onDeleteConnector={deleteConnector}
+                />
 
                 {layout.sections.map((sec) => (
                   <SectionView
@@ -788,19 +1149,33 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     theme={theme}
                     zoom={zoom}
                     selected={selectedRegionId === region.workspace.id}
-                    highlightedAgentId={selectedCard?.agentId ?? null}
+                    multiSelected={multiRegionSet.has(region.workspace.id)}
+                    connectingMode={Boolean(connectingFrom)}
+                    highlightedAgentId={selectedCard?.agentId ?? chatAgentId}
                     compact={hostLayout.compact}
                     onSelect={(id) => {
+                      if (connectingFrom) {
+                        finishConnect({ type: "workspace", id });
+                        return;
+                      }
                       setSelectedRegionId(id);
                       setSelectedCardId(null);
+                      setSelectedConnectorId(null);
+                      setMultiCards([]);
+                      setMultiRegions([]);
                     }}
                     onDrop={onDrop}
                     onToggle={toggleRegion}
                     onUnpin={unpinRegion}
                     onQuickAddCard={(wsId) => openQuickAddInWorkspace(wsId)}
                     onQuickDispatch={(wsId) => openDispatch(wsId)}
+                    onStartConnect={(endpoint, label) => {
+                      clearAllSelections();
+                      setConnectingFrom({ endpoint, label });
+                    }}
                     onOpenWorkspace={openWorkspace}
-                    onOpenAgent={openAgent}
+                    onOpenAgent={openAgentDrawer}
+                    onToggleArchivedSessions={toggleWorkspaceArchivedSessions}
                     onFocusCompact={hostLayout.compact ? (wsId) => setFocusWsId(wsId) : undefined}
                   />
                 ))}
@@ -812,15 +1187,30 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     theme={theme}
                     zoom={zoom}
                     selected={selectedCardId === card.card.id}
+                    multiSelected={multiCardSet.has(card.card.id)}
+                    connectingMode={Boolean(connectingFrom)}
                     onSelect={(id) => {
+                      if (connectingFrom) {
+                        finishConnect({ type: "card", id });
+                        return;
+                      }
                       setSelectedCardId(id);
                       setSelectedRegionId(null);
+                      setSelectedConnectorId(null);
+                      setMultiCards([]);
+                      setMultiRegions([]);
                     }}
                     onDrop={onDrop}
                     onEdit={editCard}
+                    onInlineSave={inlineSaveCard}
+                    onResize={resizeCard}
                     onToggleDone={toggleDone}
                     onOpenUrl={openUrl}
                     onRecolor={recolorCard}
+                    onStartConnect={(endpoint, label) => {
+                      clearAllSelections();
+                      setConnectingFrom({ endpoint, label });
+                    }}
                     onDuplicate={duplicateCard}
                     onDetach={detachCard}
                     onDelete={deleteCard}
@@ -842,10 +1232,12 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   onOpenSettings={() => setSettingsOpen(true)}
                   onImport={() => setWizardOpen(true)}
                   onStartMaster={onStartMaster}
-                  onOpenAgent={openAgent}
+                  onOpenAgent={openAgentDrawer}
                   onDispatchTask={() => openDispatch()}
                   onRunSidecar={onRunSidecar}
                   onOpenReports={() => {
+                    setChatAgentId(null);
+                    setTodoOpen(false);
                     setInboxTab("sidecar");
                     setInboxOpen(true);
                   }}
@@ -861,7 +1253,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 layout={layout}
                 master={master}
                 sidecar={sidecar}
-                onOpenAgent={openAgent}
+                onOpenAgent={openAgentDrawer}
                 onOpenWorkspace={openWorkspace}
                 onStartMaster={onStartMaster}
                 onToggleTodo={toggleDone}
@@ -869,6 +1261,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 onLocateRect={focusRectOnCanvas}
                 onQuickAddCard={(wsId) => openQuickAddInWorkspace(wsId)}
                 onQuickDispatch={(wsId) => openDispatch(wsId)}
+                expandedArchivedWs={expandedArchivedWs}
+                onToggleArchivedSessions={toggleWorkspaceArchivedSessions}
               />
             )}
 
@@ -879,21 +1273,35 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               projectName={snapshot.project?.name ?? "项目"}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
+              toolMode={toolMode}
+              onChangeToolMode={setToolMode}
+              connectionState={state.connectionState}
               onSwitchProject={() => openScreen({ screenId: "home" })}
               stats={stats}
               onJumpNeeds={jumpToNeeds}
               undoLabel={state.undoLabel}
               onUndo={undo}
+              todoPending={todoSummary.pending}
+              todoOpen={todoOpen}
+              onToggleTodo={() => {
+                setTodoOpen((v) => !v);
+                setInboxOpen(false);
+                setOrganizeOpen(false);
+                setChatAgentId(null);
+              }}
               inboxUnread={inboxUnread}
               inboxOpen={inboxOpen}
               onToggleInbox={() => {
                 setInboxOpen((v) => !v);
+                setTodoOpen(false);
                 setOrganizeOpen(false);
+                setChatAgentId(null);
               }}
               organizeOpen={organizeOpen}
               onToggleOrganize={() => {
                 setOrganizeOpen((v) => !v);
                 setInboxOpen(false);
+                setTodoOpen(false);
               }}
               onOpenSearch={() => setSearchOpen(true)}
               onOpenSettings={() => setSettingsOpen(true)}
@@ -901,6 +1309,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               onDockTap={onDockTap}
               saving={state.saving}
             />
+
+            {/* Connecting mode prompt banner */}
+            {connectingFrom ? (
+              <ConnectingBanner theme={theme} fromLabel={connectingFrom.label} onCancel={() => setConnectingFrom(null)} />
+            ) : null}
 
             {/* Floating error banner if board sync hit an error */}
             {error ? (
@@ -958,8 +1371,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               />
             ) : null}
 
-            {/* Optional Desktop Minimap */}
-            {!hostLayout.compact && viewMode === "canvas" && minimapOpen ? (
+            {/* Optional Desktop Minimap (hide while right chat drawer is open so they don't overlap) */}
+            {!hostLayout.compact && viewMode === "canvas" && minimapOpen && !chatAgent ? (
               <Minimap
                 theme={theme}
                 layout={layout}
@@ -975,18 +1388,52 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               />
             ) : null}
 
-            {/* Floating Agent Change Toast */}
-            <AgentChangeToast
+            {/* Multi-select batch action bar (takes priority over AgentChangeToast when active) */}
+            {hasMulti ? (
+              <MultiSelectBar
+                theme={theme}
+                compact={hostLayout.compact}
+                cardCount={multiCards.length}
+                regionCount={multiRegions.length}
+                onBatchRecolor={batchRecolorCards}
+                onAlignLeft={() => alignSelected("left")}
+                onAlignTop={() => alignSelected("top")}
+                onStackVertical={() => alignSelected("stack")}
+                onGroupSection={groupSelectedRegions}
+                onBatchDeleteCards={batchDeleteCards}
+                onClear={clearAllSelections}
+              />
+            ) : (
+              <AgentChangeToast
+                theme={theme}
+                entry={agentChange}
+                actorName={agentChange ? actorName(agentChange.actor) : ""}
+                compact={hostLayout.compact}
+                onRevert={revert}
+                onRevertBatch={(batchId) => {
+                  revertBatch(batchId);
+                  toast.show("已撤销整批画布变更", { variant: "success" });
+                }}
+                onOpenLog={() => {
+                  setChatAgentId(null);
+                  setTodoOpen(false);
+                  setInboxTab("log");
+                  setInboxOpen(true);
+                }}
+                onDismiss={state.dismissAgentChange}
+              />
+            )}
+
+            {/* Right-side Cockpit Agent Chat Drawer (<AgentChat /> with fullscreen fallback) */}
+            <AgentChatDrawer
               theme={theme}
-              entry={agentChange}
-              actorName={agentChange ? actorName(agentChange.actor) : ""}
               compact={hostLayout.compact}
-              onRevert={revert}
-              onOpenLog={() => {
-                setInboxTab("log");
-                setInboxOpen(true);
-              }}
-              onDismiss={state.dismissAgentChange}
+              hostId={host.id}
+              agent={chatAgent}
+              workspaceName={chatWorkspaceName}
+              onClose={() => setChatAgentId(null)}
+              onOpenFullscreen={openAgentFullscreen}
+              onRespondPermission={handleRespondPermission}
             />
 
             {/* Inbox & Activity Drawer */}
@@ -1011,6 +1458,14 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   })
                   .catch(() => undefined);
               }}
+              onMarkItemRead={(itemId) => {
+                void markInboxRead({ projectId, itemIds: [itemId] })
+                  .then((r) => {
+                    setInboxUnread(r.unreadCount);
+                    setInboxItems((list) => list.map((i) => (i.id === itemId ? { ...i, read: true } : i)));
+                  })
+                  .catch(() => undefined);
+              }}
               onItemAction={(itemId, action) => {
                 void runInboxAction({ projectId, itemId, action })
                   .then((r) => {
@@ -1020,7 +1475,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   })
                   .catch((e: unknown) => toast.error(String(e instanceof Error ? e.message : e)));
               }}
-              onOpenAgent={openAgent}
+              onRespondPermission={handleRespondPermission}
+              onOpenAgent={openAgentDrawer}
               onLocateWorkspace={(wsId) => {
                 const reg = layout.regions.find((r) => r.workspace.id === wsId);
                 if (reg) focusRectOnCanvas(reg.rect);
@@ -1029,7 +1485,29 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 revert(logId);
                 toast.show("已撤销该操作", { variant: "success" });
               }}
+              onRevertBatch={(batchId) => {
+                revertBatch(batchId);
+                toast.show("已撤销整批操作", { variant: "success" });
+              }}
               onRunSidecar={onRunSidecar}
+            />
+
+            {/* Aggregated Todo Hub Drawer (standalone todo cards + embedded sticky-note tasks) */}
+            <TodoHubDrawer
+              open={todoOpen}
+              compact={hostLayout.compact}
+              theme={theme}
+              summary={todoSummary}
+              onClose={() => setTodoOpen(false)}
+              onToggleCardDone={toggleDone}
+              onToggleNoteTask={toggleNoteTaskDone}
+              onLocateCard={locateCardOnCanvas}
+              onLocateWorkspace={(wsId) => {
+                const reg = layout.regions.find((r) => r.workspace.id === wsId);
+                if (reg) focusRectOnCanvas(reg.rect);
+              }}
+              onEditCard={editCard}
+              onCreateTodo={() => openNewCard("todo", { workspaceId: null, pos: freeSpot(layout) })}
             />
           </View>
         )}
@@ -1057,7 +1535,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           snapshot={snapshot}
           onClose={() => setSearchOpen(false)}
           onFocusRect={focusRectOnCanvas}
-          onOpenAgent={openAgent}
+          onOpenAgent={openAgentDrawer}
         />
 
         {/* Per-Project Orchestration & Sidecar Settings Modal */}
@@ -1094,7 +1572,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             {(
               [
                 { kind: "workspace", icon: "FolderPlus", label: "新建工作区", hint: "在项目目录中创建 Paseo 工作区" },
-                { kind: "note", icon: "StickyNote", label: "新建便签", hint: "彩色文字备注" },
+                { kind: "note", icon: "StickyNote", label: "新建便签", hint: "支持 Markdown 的彩色便签" },
                 { kind: "todo", icon: "CheckSquare", label: "新建待办", hint: "可勾选任务项" },
                 { kind: "link", icon: "Link2", label: "新建链接", hint: "外部文档或 PR 地址" },
                 { kind: "file", icon: "FileText", label: "新建文件卡片", hint: "标注关键代码或数据文件" },
@@ -1145,7 +1623,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 run: () => update((b) => ({ ...b, showArchived: !b.showArchived })),
               },
               ...(tray.length ? [{ label: `导入已有工作区 (${tray.length})`, hint: "从项目导入", run: () => setWizardOpen(true) }] : []),
-              { label: "让 Master 按主题整理", hint: "可撤销", run: onMasterOrganize },
+              { label: "让 Master 按主题整理", hint: "可整批撤销", run: onMasterOrganize },
               { label: "重置全部布局", hint: "需确认", danger: true, run: () => setDialog({ kind: "reset" }) },
             ].map((opt) => (
               <Pressable
@@ -1424,6 +1902,17 @@ function inputStyle(theme: PluginTheme) {
   };
 }
 
+const MD_SNIPPETS: readonly { label: string; insert: string; newline?: boolean }[] = [
+  { label: "H2", insert: "## ", newline: true },
+  { label: "B", insert: "**重点**" },
+  { label: "I", insert: "*斜体*" },
+  { label: "`码`", insert: "`code`" },
+  { label: "列表", insert: "- ", newline: true },
+  { label: "待办", insert: "- [ ] ", newline: true },
+  { label: "引用", insert: "> ", newline: true },
+  { label: "代码块", insert: "```\n\n```", newline: true },
+];
+
 function CardDialogBody({
   theme,
   dialog,
@@ -1435,9 +1924,17 @@ function CardDialogBody({
 }) {
   const c = theme.colors;
   const meta = CARD_KIND_META[dialog.cardKind];
+  const [mdTab, setMdTab] = useState<"edit" | "preview">("edit");
+  const isNote = dialog.cardKind === "note";
+  const noteSwatch = cardSwatch(theme, dialog.color, "note");
+
+  const appendSnippet = (snippet: string, needsNewline?: boolean) => {
+    const cur = dialog.text;
+    const prefix = needsNewline && cur.length > 0 && !cur.endsWith("\n") ? "\n" : "";
+    onChange({ ...dialog, text: `${cur}${prefix}${snippet}` });
+  };
   return (
     <View style={{ gap: 11 }}>
-      {/* Kind switcher when creating a new card */}
       {!dialog.cardId ? (
         <View style={{ flexDirection: "row", gap: 6 }}>
           {(["note", "todo", "link", "file"] as const).map((k) => {
@@ -1497,17 +1994,112 @@ function CardDialogBody({
         </Field>
       ) : null}
 
-      <Field theme={theme} label={dialog.cardKind === "link" ? "说明" : dialog.cardKind === "file" ? "备注（可选）" : "内容"}>
-        <TextInput
-          autoFocus={dialog.cardKind !== "file"}
-          multiline={dialog.cardKind === "note"}
-          value={dialog.text}
-          placeholder={meta.placeholder}
-          placeholderTextColor={c.foregroundMuted}
-          onChangeText={(text) => onChange({ ...dialog, text })}
-          style={[inputStyle(theme), dialog.cardKind === "note" ? { minHeight: 92, textAlignVertical: "top" as const } : null]}
-        />
-      </Field>
+      {isNote ? (
+        <View style={{ gap: 6 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>内容（支持 Markdown）</Text>
+            <View style={{ flexDirection: "row", backgroundColor: c.surface0, borderRadius: 7, padding: 2, borderWidth: 1, borderColor: c.border }}>
+              {(
+                [
+                  { id: "edit", label: "编辑" },
+                  { id: "preview", label: "预览" },
+                ] as const
+              ).map((tab) => {
+                const on = mdTab === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    accessibilityRole="button"
+                    onPress={() => setMdTab(tab.id)}
+                    style={[
+                      {
+                        paddingHorizontal: 9,
+                        paddingVertical: 3,
+                        borderRadius: 5,
+                        backgroundColor: on ? c.surface2 : "transparent",
+                      },
+                      webCursor("pointer"),
+                    ]}
+                  >
+                    <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 11, fontWeight: on ? "600" : "400" }}>
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+
+          {mdTab === "edit" ? (
+            <>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                {MD_SNIPPETS.map((s) => (
+                  <Pressable
+                    key={s.label}
+                    accessibilityRole="button"
+                    onPress={() => appendSnippet(s.insert, s.newline)}
+                    style={[
+                      {
+                        paddingHorizontal: 7,
+                        paddingVertical: 3,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: c.border,
+                        backgroundColor: c.surface0,
+                      },
+                      webCursor("pointer"),
+                    ]}
+                  >
+                    <Text style={{ color: c.foregroundMuted, fontSize: 11, fontWeight: "500" }}>{s.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <TextInput
+                autoFocus
+                multiline
+                value={dialog.text}
+                placeholder={meta.placeholder}
+                placeholderTextColor={c.foregroundMuted}
+                onChangeText={(text) => onChange({ ...dialog, text })}
+                style={[inputStyle(theme), { minHeight: 140, textAlignVertical: "top" as const }]}
+              />
+            </>
+          ) : (
+            <View
+              style={{
+                minHeight: 140,
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: noteSwatch.border,
+                backgroundColor: noteSwatch.bg,
+              }}
+            >
+              {dialog.text.trim() ? (
+                <NoteMarkdown
+                  theme={theme}
+                  text={dialog.text}
+                  accentColor={noteSwatch.strip}
+                  onToggleTask={(lineIndex) => onChange({ ...dialog, text: toggleMarkdownTaskLine(dialog.text, lineIndex) })}
+                />
+              ) : (
+                <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>（暂无内容，切回「编辑」输入 Markdown）</Text>
+              )}
+            </View>
+          )}
+        </View>
+      ) : (
+        <Field theme={theme} label={dialog.cardKind === "link" ? "说明" : dialog.cardKind === "file" ? "备注（可选）" : "内容"}>
+          <TextInput
+            autoFocus={dialog.cardKind !== "file"}
+            value={dialog.text}
+            placeholder={meta.placeholder}
+            placeholderTextColor={c.foregroundMuted}
+            onChangeText={(text) => onChange({ ...dialog, text })}
+            style={inputStyle(theme)}
+          />
+        </Field>
+      )}
 
       {dialog.cardKind === "link" ? (
         <Field theme={theme} label="网址">
@@ -1547,9 +2139,8 @@ function CardDialogBody({
         </Pressable>
       ) : null}
 
-      {/* Freeform color swatches */}
       <Field theme={theme} label="卡片配色">
-        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+        <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {CARD_COLORS.map((col) => {
             const sw = cardSwatch(theme, col, dialog.cardKind);
             const active = dialog.color === col;
@@ -1582,7 +2173,7 @@ function CardDialogBody({
       </Field>
 
       <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-        拖进任意工作区框会自动归属该工作区并停靠在其卡片栏；拖到空白处则为自由卡片。
+        提示：选中便签/待办后双击可直接内联编辑，拖动右下角手柄可调整大小，点工具条连线图标可与其他元素建立自由连线。
       </Text>
     </View>
   );

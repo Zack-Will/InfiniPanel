@@ -1,33 +1,27 @@
 import type { AgentView } from "../shared/model";
 
-/** `claude-opus-5-5` → `Opus 5.5`, `gpt-6.1-sol` → `GPT-6.1-Sol`. */
+/** `claude-opus-5-5` → `Opus 5.5`, `gpt-6.1-sol` → `GPT-6.1-Sol`, `gemini-4-neon` → `Gemini 4 Neon`. */
 export function prettyModel(model: string | null, provider: string): string {
   if (!model) return provider;
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/i.exec(model);
+  const clean = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/i.exec(clean);
   if (claude) {
     const family = claude[1][0].toUpperCase() + claude[1].slice(1);
     return `${family} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
   }
-  if (/^gpt-/i.test(model)) {
-    return model
+  if (/^gpt-/i.test(clean)) {
+    return clean
       .split("-")
       .map((part, i) => (i === 0 ? "GPT" : /^\d/.test(part) ? part : part[0].toUpperCase() + part.slice(1)))
       .join("-");
   }
-  return model;
-}
-
-export function providerGlyph(provider: string): string {
-  switch (provider) {
-    case "claude":
-      return "✳";
-    case "codex":
-      return "◎";
-    case "opencode":
-      return "▣";
-    default:
-      return "●";
+  if (/^gemini-/i.test(clean)) {
+    return clean
+      .split("-")
+      .map((part, i) => (i === 0 ? "Gemini" : /^\d/.test(part) ? part : part[0].toUpperCase() + part.slice(1)))
+      .join(" ");
   }
+  return clean;
 }
 
 export function modelLabel(agent: AgentView): string {

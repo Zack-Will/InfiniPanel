@@ -1,4 +1,4 @@
-import type { AgentView, Board, Card, CardKind, Point, Section, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
+import type { AgentView, Board, Card, CardKind, Connector, ConnectorEndpoint, Point, Section, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
 
 // ---------- Geometry ----------
 
@@ -72,6 +72,10 @@ export interface RegionLayout {
   pinned: boolean;
   agentCount: number;
   hiddenArchived: number;
+  /** Total archived sessions in this workspace (independent of current visibility). */
+  archivedCount: number;
+  /** True when the user explicitly expanded archived sessions for this active workspace. */
+  showingArchived: boolean;
   cardCount: number;
   todoDone: number;
   todoTotal: number;
@@ -85,6 +89,12 @@ export interface CardLayout {
   card: Card;
   /** World coordinates. */
   rect: Rect;
+  /**
+   * Max vertical space before reaching the parent workspace's bottom footer divider.
+   * Tall workspace-anchored cards fade-clip at this height when idle and expand on hover.
+   * Undefined for free cards on the open canvas.
+   */
+  maxHeight?: number;
 }
 
 export interface SectionLayout {
@@ -112,11 +122,13 @@ export interface ArchiveLayout {
 
 export interface VisualLink {
   id: string;
-  kind: "dispatch" | "reference";
+  kind: "dispatch" | "reference" | "custom";
   from: Point;
   to: Point;
-  agentId: string;
+  agentId?: string;
   cardId?: string;
+  connectorId?: string;
+  label?: string | null;
 }
 
 export interface CanvasLayout {
@@ -289,25 +301,36 @@ function layoutRegionBody(agents: AgentView[], cards: Card[]) {
   const lane = { x: roots.length ? treesRight + G.treeGap : G.regionPad, y: top };
   let right = treesRight;
   let bottom = roots.length ? placed.bottom : top + G.regionEmptyH;
-  const cardRects: CardLayout[] = cards.map((card) => {
+  const rawCards = cards.map((card) => {
     const size = cardDimensions(card);
     const rect = { x: lane.x + Math.max(0, card.pos.x), y: lane.y + Math.max(0, card.pos.y), w: size.w, h: size.h };
     right = Math.max(right, rect.x + rect.w);
     bottom = Math.max(bottom, rect.y + rect.h);
-    return { card, rect };
+    return { card, rect, size };
   });
+  const regionH = bottom + G.regionPad + G.regionFooter;
+  const maxContentBottom = regionH - G.regionFooter - 10;
+  const cardRects: CardLayout[] = rawCards.map(({ card, rect, size }) => ({
+    card,
+    rect,
+    maxHeight: Math.max(size.h, maxContentBottom - rect.y),
+  }));
   return {
     nodes,
     cardRects,
     lane,
     w: Math.max(G.regionMinW, right + G.regionPad),
-    h: bottom + G.regionPad + G.regionFooter,
+    h: regionH,
   };
 }
 
 // ---------- Whole canvas ----------
 
-export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
+export function computeLayout(
+  board: Board,
+  snapshot: Snapshot,
+  options?: { expandedArchivedWs?: ReadonlySet<string> },
+): CanvasLayout {
   const agentsByWs = new Map<string, AgentView[]>();
   for (const agent of snapshot.agents) {
     if (!agent.workspaceId) continue;
@@ -334,7 +357,11 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
 
   const makeRegion = (workspace: WorkspaceView) => {
     const all = agentsByWs.get(workspace.id) ?? [];
-    const agents = board.showArchived || workspace.archived ? all : all.filter((a) => !a.archivedAt);
+    const archivedCount = all.filter((a) => Boolean(a.archivedAt)).length;
+    // Expanding the Archive zone (`board.showArchived`) only reveals archived workspaces;
+    // active workspaces keep their archived sessions hidden unless explicitly toggled per workspace.
+    const showingArchived = !workspace.archived && Boolean(options?.expandedArchivedWs?.has(workspace.id));
+    const agents = workspace.archived || showingArchived ? all : all.filter((a) => !a.archivedAt);
     const state = board.regions[workspace.id];
     const collapsed = Boolean(state?.collapsed) || (board.collapseDone && workspace.status === "done");
     const regionCards = cardsByWs.get(workspace.id) ?? [];
@@ -357,6 +384,8 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
       pinned: Boolean(state?.pos),
       agentCount: agents.length,
       hiddenArchived: all.length - agents.length,
+      archivedCount,
+      showingArchived,
       cardCount: regionCards.length,
       todoDone,
       todoTotal: todos.length,
@@ -376,7 +405,7 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
       rect: shift(n.rect, origin.x, origin.y),
       parentRect: n.parentRect ? shift(n.parentRect, origin.x, origin.y) : null,
     }));
-    for (const c of cardRects) cards.push({ card: c.card, rect: shift(c.rect, origin.x, origin.y) });
+    for (const c of cardRects) cards.push({ card: c.card, rect: shift(c.rect, origin.x, origin.y), maxHeight: c.maxHeight });
     regions.push(region);
   };
 
@@ -530,8 +559,48 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
   };
 }
 
-/** Compute visual connector lines (Master -> dispatched Main, and selected Card -> source Agent). */
-export function computeVisualLinks(layout: CanvasLayout, selectedCardId: string | null, showDispatchWires: boolean): VisualLink[] {
+function endpointRect(layout: CanvasLayout, ep: ConnectorEndpoint): Rect | null {
+  switch (ep.type) {
+    case "control":
+      return layout.ctrl;
+    case "card":
+      return layout.cards.find((c) => c.card.id === ep.id)?.rect ?? null;
+    case "workspace":
+      return layout.regions.find((r) => r.workspace.id === ep.id)?.rect ?? null;
+    case "section":
+      return layout.sections.find((s) => s.section.id === ep.id)?.rect ?? null;
+    case "agent": {
+      for (const r of layout.regions) {
+        const node = r.nodes.find((n) => n.agent.id === ep.id);
+        if (node) return node.rect;
+      }
+      return null;
+    }
+  }
+}
+
+function edgeAnchors(a: Rect, b: Rect): { from: Point; to: Point } {
+  const acx = a.x + a.w / 2;
+  const acy = a.y + a.h / 2;
+  const bcx = b.x + b.w / 2;
+  const bcy = b.y + b.h / 2;
+  if (Math.abs(bcx - acx) >= Math.abs(bcy - acy)) {
+    return bcx >= acx
+      ? { from: { x: a.x + a.w, y: acy }, to: { x: b.x, y: bcy } }
+      : { from: { x: a.x, y: acy }, to: { x: b.x + b.w, y: bcy } };
+  }
+  return bcy >= acy
+    ? { from: { x: acx, y: a.y + a.h }, to: { x: bcx, y: b.y } }
+    : { from: { x: acx, y: a.y }, to: { x: bcx, y: b.y + b.h } };
+}
+
+/** Compute visual connector lines (Master -> dispatched Main, selected Card -> source Agent, and custom board.connectors). */
+export function computeVisualLinks(
+  layout: CanvasLayout,
+  selectedCardId: string | null,
+  showDispatchWires: boolean,
+  connectors: readonly Connector[] = [],
+): VisualLink[] {
   const links: VisualLink[] = [];
   const agentRect = new Map<string, Rect>();
   for (const region of layout.regions) {
@@ -564,7 +633,25 @@ export function computeVisualLinks(layout: CanvasLayout, selectedCardId: string 
       }
     }
   }
+  for (const conn of connectors) {
+    const a = endpointRect(layout, conn.from);
+    const b = endpointRect(layout, conn.to);
+    if (!a || !b) continue;
+    const { from, to } = edgeAnchors(a, b);
+    links.push({
+      id: `conn:${conn.id}`,
+      kind: conn.kind,
+      from,
+      to,
+      connectorId: conn.id,
+      label: conn.label ?? null,
+    });
+  }
   return links;
+}
+
+export function rectsIntersect(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 export function contains(rect: Rect, p: Point): boolean {

@@ -7,10 +7,12 @@ import type { LogEntry } from "../shared/model";
 import { Dot } from "./agent-card";
 import { ago } from "./format";
 import type { Tone } from "./layout";
+import { PermissionActionRow, type PermissionRespondHandler } from "./permission-banner";
 import { chromeSurface, withAlpha } from "./theme-tokens";
 import { webCursor, webGlass, webShadow } from "./web";
 
 export type InboxTab = "inbox" | "log" | "sidecar";
+type ReadFilter = "all" | "unread" | "read";
 
 function itemTone(kind: InboxItem["kind"]): Tone {
   switch (kind) {
@@ -41,10 +43,13 @@ export function InboxDrawer({
   actorName,
   onClose,
   onMarkAllRead,
+  onMarkItemRead,
   onItemAction,
+  onRespondPermission,
   onOpenAgent,
   onLocateWorkspace,
   onRevertLog,
+  onRevertBatch,
   onRunSidecar,
 }: {
   open: boolean;
@@ -60,70 +65,141 @@ export function InboxDrawer({
   actorName(actor: string): string;
   onClose(): void;
   onMarkAllRead(): void;
+  onMarkItemRead?(itemId: string): void;
   onItemAction(itemId: string, action: "convert_to_todo" | "send_to_master" | "dismiss" | "revert"): void;
+  onRespondPermission: PermissionRespondHandler;
   onOpenAgent(agentId: string): void;
   onLocateWorkspace(workspaceId: string): void;
   onRevertLog(logId: string): void;
+  onRevertBatch(batchId: string): void;
   onRunSidecar(): void;
 }) {
   const c = theme.colors;
   const glass = chromeSurface(theme);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [readFilter, setReadFilter] = useState<ReadFilter>("all");
 
   if (!open) return null;
 
+  const unreadCount = items.filter((i) => !i.read).length;
+  const readCount = items.length - unreadCount;
+  const visibleItems =
+    readFilter === "unread" ? items.filter((i) => !i.read) : readFilter === "read" ? items.filter((i) => i.read) : items;
+
   const content = (
     <View style={{ flex: 1, gap: 10, minHeight: 0 }}>
-      {/* Tabs + Mark all read */}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <View style={{ flexDirection: "row", flex: 1, backgroundColor: c.surface0, borderRadius: 9, padding: 2 }}>
-          {(
-            [
-              { id: "inbox", label: `通知 (${items.length})` },
-              { id: "log", label: `历史 (${log.length})` },
-              { id: "sidecar", label: "巡检报告" },
-            ] as const
-          ).map((t) => {
-            const on = tab === t.id;
-            return (
-              <Pressable
-                key={t.id}
-                accessibilityRole="button"
-                onPress={() => onChangeTab(t.id)}
-                style={[
-                  {
-                    flex: 1,
-                    alignItems: "center",
-                    paddingVertical: 5,
-                    borderRadius: 7,
-                    backgroundColor: on ? c.surface2 : "transparent",
-                  },
-                  webCursor("pointer"),
-                ]}
-              >
-                <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontWeight: on ? "600" : "400" }}>{t.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        {tab === "inbox" && items.some((i) => !i.read) ? (
-          <Pressable accessibilityRole="button" onPress={onMarkAllRead} style={webCursor("pointer")}>
-            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>全部已读</Text>
-          </Pressable>
-        ) : null}
+      {/* Full-width top tabs (stable geometry across all sub-pages) */}
+      <View style={{ flexDirection: "row", backgroundColor: c.surface0, borderRadius: 9, padding: 2 }}>
+        {(
+          [
+            { id: "inbox", label: `通知 (${items.length})` },
+            { id: "log", label: `历史 (${log.length})` },
+            { id: "sidecar", label: "巡检报告" },
+          ] as const
+        ).map((t) => {
+          const on = tab === t.id;
+          return (
+            <Pressable
+              key={t.id}
+              accessibilityRole="button"
+              onPress={() => onChangeTab(t.id)}
+              style={[
+                {
+                  flex: 1,
+                  alignItems: "center",
+                  paddingVertical: 5,
+                  borderRadius: 7,
+                  backgroundColor: on ? c.surface2 : "transparent",
+                },
+                webCursor("pointer"),
+              ]}
+            >
+              <Text style={{ color: on ? c.foreground : c.foregroundMuted, fontSize: 11.5, fontWeight: on ? "600" : "400" }}>{t.label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
 
-      <ScrollView style={{ flex: 1, maxHeight: compact ? 420 : 410 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
+      {/* Sub-page toolbar inside 通知: read-state filter + mark-all-read action */}
+      {tab === "inbox" ? (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+            {(
+              [
+                { id: "all", label: `全部 (${items.length})` },
+                { id: "unread", label: `未读 (${unreadCount})` },
+                { id: "read", label: `已读 (${readCount})` },
+              ] as const
+            ).map((f) => {
+              const on = readFilter === f.id;
+              return (
+                <Pressable
+                  key={f.id}
+                  accessibilityRole="button"
+                  onPress={() => setReadFilter(f.id)}
+                  style={[
+                    {
+                      paddingHorizontal: 7.5,
+                      paddingVertical: 3,
+                      borderRadius: 7,
+                      borderWidth: 1,
+                      borderColor: on ? withAlpha(c.accent, 0.5) : c.border,
+                      backgroundColor: on ? withAlpha(c.accent, 0.14) : c.surface0,
+                    },
+                    webCursor("pointer"),
+                  ]}
+                >
+                  <Text style={{ color: on ? c.accent : c.foregroundMuted, fontSize: 11, fontWeight: on ? "600" : "400" }}>
+                    {f.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            disabled={unreadCount === 0}
+            onPress={onMarkAllRead}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 8,
+                paddingVertical: 3.5,
+                borderRadius: 7,
+                backgroundColor: unreadCount > 0 ? withAlpha(c.accent, 0.12) : "transparent",
+                opacity: unreadCount > 0 ? 1 : 0.45,
+              },
+              webCursor(unreadCount > 0 ? "pointer" : "default"),
+            ]}
+          >
+            <Icon name="Check" size={11} color={unreadCount > 0 ? c.accent : c.foregroundMuted} />
+            <Text style={{ color: unreadCount > 0 ? c.accent : c.foregroundMuted, fontSize: 11, fontWeight: unreadCount > 0 ? "600" : "400" }}>
+              {unreadCount > 0 ? "全部已读" : "已全部已读"}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <ScrollView style={{ flex: 1, maxHeight: compact ? 400 : 395 }} contentContainerStyle={{ gap: 8, paddingBottom: 6 }}>
         {tab === "inbox" ? (
-          items.length === 0 ? (
+          visibleItems.length === 0 ? (
             <View style={{ padding: 24, alignItems: "center", gap: 6 }}>
               <Icon name="Inbox" size={22} color={c.foregroundMuted} />
-              <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>暂无未处理的通知或告警</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>
+                {items.length === 0
+                  ? "暂无未处理的通知或告警"
+                  : readFilter === "unread"
+                    ? "没有未读通知"
+                    : "暂无已读通知"}
+              </Text>
             </View>
           ) : (
-            items.map((item) => {
+            visibleItems.map((item) => {
               const tone = itemTone(item.kind);
               const isBusy = busyId === item.id;
+              const isBatch = Boolean(item.batchId && (item.batchCount ?? 1) > 1);
               const run = (act: "convert_to_todo" | "send_to_master" | "dismiss" | "revert") => {
                 setBusyId(item.id);
                 onItemAction(item.id, act);
@@ -135,10 +211,10 @@ export function InboxDrawer({
                   style={{
                     borderRadius: 11,
                     borderWidth: 1,
-                    borderColor: item.read ? c.border : withAlpha(c.accent, 0.45),
+                    borderColor: item.read ? c.border : withAlpha(tone === "need" ? c.statusWarning : c.accent, 0.5),
                     backgroundColor: item.read ? c.surface0 : c.surface2,
                     padding: 10,
-                    gap: 6,
+                    gap: 7,
                     opacity: isBusy ? 0.6 : 1,
                   }}
                 >
@@ -147,15 +223,35 @@ export function InboxDrawer({
                       <Dot theme={theme} tone={tone} size={7} />
                     </View>
                     <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{item.title}</Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>{item.title}</Text>
+                        {isBatch ? (
+                          <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, backgroundColor: withAlpha(c.accent, 0.16) }}>
+                            <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{item.batchCount} 处</Text>
+                          </View>
+                        ) : null}
+                      </View>
                       <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{item.detail}</Text>
                     </View>
                     <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{ago(item.createdAt)}</Text>
                   </View>
 
+                  {/* Inline permission quick-approval buttons */}
+                  {item.kind === "permission_required" && item.agentId && item.permissionRequestId ? (
+                    <View style={{ paddingLeft: 15 }}>
+                      <PermissionActionRow
+                        theme={theme}
+                        agentId={item.agentId}
+                        requestId={item.permissionRequestId}
+                        actions={item.permissionActions}
+                        onRespond={onRespondPermission}
+                      />
+                    </View>
+                  ) : null}
+
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 15 }}>
                     {item.agentId && item.actions.includes("open_agent") ? (
-                      <MiniChip theme={theme} label="打开对话" accent onPress={() => onOpenAgent(item.agentId!)} />
+                      <MiniChip theme={theme} label="查看对话" accent onPress={() => onOpenAgent(item.agentId!)} />
                     ) : null}
                     {item.workspaceId && item.actions.includes("locate") ? (
                       <MiniChip
@@ -167,7 +263,14 @@ export function InboxDrawer({
                         }}
                       />
                     ) : null}
-                    {item.logId && item.actions.includes("revert") ? (
+                    {isBatch && item.batchId ? (
+                      <MiniChip
+                        theme={theme}
+                        label={`撤销整批 (${item.batchCount})`}
+                        accent
+                        onPress={() => (item.actions.includes("revert") ? run("revert") : onRevertBatch(item.batchId!))}
+                      />
+                    ) : item.logId && item.actions.includes("revert") ? (
                       <MiniChip theme={theme} label="撤销" accent onPress={() => run("revert")} />
                     ) : null}
                     {item.actions.includes("convert_to_todo") ? (
@@ -175,6 +278,9 @@ export function InboxDrawer({
                     ) : null}
                     {item.actions.includes("send_to_master") ? (
                       <MiniChip theme={theme} label="发给 Master" onPress={() => run("send_to_master")} />
+                    ) : null}
+                    {!item.read && onMarkItemRead ? (
+                      <MiniChip theme={theme} label="标为已读" onPress={() => onMarkItemRead(item.id)} />
                     ) : null}
                     {item.actions.includes("dismiss") ? (
                       <MiniChip theme={theme} label="忽略" onPress={() => run("dismiss")} />
@@ -192,6 +298,7 @@ export function InboxDrawer({
           ) : (
             [...log].reverse().map((entry) => {
               const isAgent = entry.actor.startsWith("agent:");
+              const hasBatch = Boolean(entry.batchId && (entry.batchCount ?? 1) > 1);
               return (
                 <View
                   key={entry.id}
@@ -222,8 +329,14 @@ export function InboxDrawer({
                     <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5 }}>
                       {entry.label}
                     </Text>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{ago(entry.at)}</Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
+                      {ago(entry.at)}
+                      {hasBatch ? ` · 批次内第 ${entry.batchCount} 步` : ""}
+                    </Text>
                   </View>
+                  {hasBatch && entry.batchId ? (
+                    <MiniChip theme={theme} label="整批撤销" accent onPress={() => onRevertBatch(entry.batchId!)} />
+                  ) : null}
                   <MiniChip theme={theme} label="撤销" onPress={() => onRevertLog(entry.id)} />
                 </View>
               );
@@ -235,7 +348,7 @@ export function InboxDrawer({
               <View style={{ flex: 1 }}>
                 <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>Sidecar 巡检报告</Text>
                 <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                  {sidecarImplemented ? "定时或按活动防抖巡检项目遗漏项" : "已接入后端 RPC 契约，等待 Sidecar 巡检引擎实现"}
+                  {sidecarImplemented ? "定时或按活动防抖巡检项目遗漏项" : "等待 Sidecar 巡检引擎接入"}
                 </Text>
               </View>
               <MiniChip theme={theme} label={sidecarBusy ? "巡检中…" : "立即巡检"} accent onPress={onRunSidecar} />
@@ -246,10 +359,10 @@ export function InboxDrawer({
               </Text>
             ) : (
               reports.map((rep) => (
-                <View key={rep.id} style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0, gap: 5 }}>
-                  <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                    <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>
-                      巡检 {rep.inspectedAgents} 个 agent · 发现 {rep.findings.length} 项
+                <View key={rep.id} style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: rep.status === "failed" ? withAlpha(c.statusDanger, 0.5) : c.border, backgroundColor: c.surface0, gap: 5 }}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ color: rep.status === "failed" ? c.statusDanger : c.foreground, fontSize: 12.5, fontWeight: "600" }}>
+                      {rep.status === "failed" ? "巡检失败" : `巡检 ${rep.inspectedAgents} agent · 发现 ${rep.findings.length} 项`}
                     </Text>
                     <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(rep.startedAt)}</Text>
                   </View>
@@ -280,8 +393,8 @@ export function InboxDrawer({
           position: "absolute",
           top: 62,
           right: 14,
-          width: 364,
-          maxHeight: 520,
+          width: 372,
+          maxHeight: 540,
           borderRadius: 16,
           borderWidth: 1,
           borderColor: glass.border,

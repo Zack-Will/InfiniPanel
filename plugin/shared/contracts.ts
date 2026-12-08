@@ -1,5 +1,6 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { PendingPermissionActionSchema } from "./model";
 
 /**
  * Orchestration RPC contracts for InfiniPanel.
@@ -20,6 +21,10 @@ export const CapabilitiesSchema = z.object({
   inboxPersistence: z.boolean(),
   sectionsTools: z.boolean(),
   workspaceDiffStats: z.boolean(),
+  realtimeSubscription: z.boolean().default(false),
+  permissionQuickApprove: z.boolean().default(false),
+  workerCardTools: z.boolean().default(false),
+  batchUndo: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
@@ -129,6 +134,10 @@ export const InboxItemSchema = z.object({
   agentId: z.string().nullable().default(null),
   cardId: z.string().nullable().default(null),
   logId: z.string().nullable().default(null),
+  batchId: z.string().nullable().optional(),
+  batchCount: z.number().int().optional(),
+  permissionRequestId: z.string().nullable().optional(),
+  permissionActions: z.array(PendingPermissionActionSchema).optional(),
   /** Available quick actions for this item. */
   actions: z.array(z.enum(["open_agent", "locate", "revert", "convert_to_todo", "send_to_master", "dismiss"])).default([]),
 });
@@ -208,5 +217,37 @@ export const masterDispatchRpc = defineRpc({
     delegatedToMaster: z.boolean(),
     message: z.string(),
     implemented: z.boolean(),
+  }),
+});
+
+// ---------- Realtime event stream & Quick Permission Approval ----------
+
+export const BoardEventSchema = z.object({
+  kind: z.enum(["board", "snapshot", "inbox", "sidecar"]),
+  projectId: z.string(),
+  revision: z.number().int().optional(),
+  at: z.string(),
+});
+export type BoardEvent = z.infer<typeof BoardEventSchema>;
+
+export const boardEventsSub = defineSubscription({
+  name: "infinipanel.board.events",
+  input: z.object({ projectId: z.string() }),
+  event: BoardEventSchema,
+});
+
+export const permissionRespondRpc = defineRpc({
+  name: "infinipanel.permission.respond",
+  input: z.object({
+    projectId: z.string(),
+    agentId: z.string(),
+    requestId: z.string(),
+    behavior: z.enum(["allow", "deny"]),
+    selectedActionId: z.string().optional(),
+    message: z.string().max(500).optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    message: z.string().nullable().optional(),
   }),
 });
