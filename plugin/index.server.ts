@@ -27,7 +27,9 @@ async function exists(path: string): Promise<boolean> {
 }
 
 export default function contribute(server: PluginServerContext) {
+  const stopOrchestration = registerOrchestration(server);
   server.handle(projectsRpc, async (_input, { paseo }) => {
+    stopOrchestration.attach(paseo);
     const [projects, workspaces] = await Promise.all([listProjects(paseo), listWorkspaces(paseo)]);
     const counts = new Map<string, number>();
     for (const w of workspaces) counts.set(w.projectId, (counts.get(w.projectId) ?? 0) + 1);
@@ -43,9 +45,11 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(snapshotRpc, ({ projectId, includeArchived }, { paseo }) => buildSnapshot(paseo, projectId, includeArchived));
 
-  server.handle(boardGetRpc, ({ projectId }, { paseo }) =>
-    getOrCreateBoard(projectId, async () => (await listWorkspaces(paseo, projectId)).map((w) => w.id)),
-  );
+  server.handle(boardGetRpc, async ({ projectId }, { paseo }) => {
+    const board = await getOrCreateBoard(projectId, async () => (await listWorkspaces(paseo, projectId)).map((w) => w.id));
+    void stopOrchestration.trackProject(paseo, projectId).catch((error) => console.error("[infinipanel] Sidecar schedule setup failed", error));
+    return board;
+  });
   server.handle(boardSaveRpc, ({ projectId, baseRevision, board, label }) => saveBoard(projectId, baseRevision, board, label));
   server.handle(boardRevertRpc, ({ projectId, logId }) => revertBoard(projectId, logId));
 
@@ -56,7 +60,6 @@ export default function contribute(server: PluginServerContext) {
     createWorkspaceRegion(paseo, { projectId, title, pos, actor: "user" }),
   );
 
-  const stopOrchestration = registerOrchestration(server);
   return () => {
     stopOrchestration();
   };

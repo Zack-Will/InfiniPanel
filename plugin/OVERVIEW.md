@@ -1,9 +1,9 @@
-InfiniPanel 给每个 Paseo 项目一张无限画布。项目里的工作区显示成工作区框，框里按父子关系排出 agent 树，一个工作区可以有多个 Main 并排。可以用圆角虚线的分区把工作区按主题归类，分区能收起成一行摘要。
+InfiniPanel gives each Paseo project an infinite canvas alongside an outline view. Workspaces appear as dashed regions containing their agent trees and anchored cards, and related workspaces can be grouped into collapsible thematic sections.
 
-画布直接读取 Paseo 的工作区和 agent 状态，不改动它们。插件只在本机保存画布布局：分区、固定位置、导入记录，位置在 Paseo 数据目录下的 `plugin-data/infinipanel/boards/`。
+The canvas reads Paseo projects, workspaces, and agent states live without mutating them. Board layout, thematic sections, sticky notes, todos, links, file cards, and change history are stored locally under Paseo's data directory at `plugin-data/infinipanel/boards/`.
 
-第一次打开某个项目的画布时，会提示导入已有工作区，可以按状态和时间筛选，并选择不归类、按月份分区或放进一个新分区。之后新建的工作区会自动出现在画布上。导入、整理、移动和分区操作都可以撤销。
+When you open a project canvas for the first time, InfiniPanel offers to import existing workspaces with status and time filters, and optionally group them into a new section. New workspaces created afterwards appear on the canvas automatically. Imports, card edits, moves, and agent canvas updates are logged and revertible.
 
-点 agent 卡片会跳到 Paseo 原生对话页，点工作区框头会跳到对应工作区。桌面上用滚轮平移，按住 Ctrl 或 Cmd 滚动缩放；手机上单指平移，双指缩放，长按框头拖动。
+Clicking an agent opens Paseo's native conversation view, and clicking a workspace action opens the workspace directly. On desktop, scroll or drag to pan, hold Ctrl or Cmd and scroll to zoom, drag items from the top creation dock onto the canvas, and use shortcuts such as `/` to locate items, `O` to switch between canvas and outline, and Ctrl/Cmd+Z to undo. On compact screens, pan with one finger, pinch with two fingers, long-press to drag, or tap a workspace to enter focus mode.
 
-当前版本只有画布和导入。Master、Sidecar 等 agent 编排功能还没有实现。需要 Paseo 0.15.0 或更高版本。
+Requires Paseo 0.15.0 or newer. Host-level permissions for Master (L0 through L4), role policies, and Sidecar patrol settings can be configured under Settings > Plugins > InfiniPanel and overridden per project from the control zone. Master session tools (including thematic section management), automated Sidecar patrols (activity debounce, fixed interval, or manual), and persisted Inbox alerts are active.

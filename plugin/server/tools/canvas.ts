@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { z } from "zod";
-import type { AgentView, Board, Card, Point } from "../../shared/model";
-import { CardKindSchema } from "../../shared/model";
+import type { AgentView, Board, Card, Point, Section } from "../../shared/model";
+import { CardColorSchema, CardKindSchema, PointSchema } from "../../shared/model";
 import { levelAtLeast } from "../../shared/orchestration";
 import { mutateBoard } from "../store";
 import {
@@ -71,13 +71,17 @@ function cardRow(c: Card) {
   return {
     id: c.id,
     kind: c.kind,
+    title: c.title ?? null,
     text: c.text,
     url: c.url,
+    filePath: c.filePath ?? null,
+    color: c.color ?? "default",
     done: c.done,
     workspaceId: c.workspaceId,
     agentId: c.agentId,
     pos: c.pos,
     createdBy: c.createdBy,
+    source: c.source ?? (c.createdBy.startsWith("agent:") ? "master" : "user"),
   };
 }
 
@@ -103,6 +107,29 @@ async function recentMessages(env: ToolEnv, agentId: string): Promise<Array<{ ty
     }
   }
   return rows.slice(-FULL_ITEM_CAP);
+}
+
+function sectionRow(section: Section) {
+  const { pos, color, ...fields } = section;
+  return { ...fields, color: color ?? "default", pinnedPos: pos ?? null };
+}
+
+function findSection(board: Board, id: string): Section {
+  const section = board.sections?.find((entry) => entry.id === id);
+  if (!section) throw new ToolError(`找不到分区 ${id}`);
+  return section;
+}
+
+function checkSectionMembers(board: Board, workspaceIds: string[], currentId?: string): void {
+  for (const id of workspaceIds) {
+    if (!isOnCanvas(board, id)) throw new ToolError(`工作区 ${id} 不在画布上`);
+    const other = board.sections?.find((section) => section.id !== currentId && section.workspaceIds.includes(id));
+    if (other) throw new ToolError(`工作区 ${id} 已属于分区「${other.title}」，请先从该分区移除`);
+  }
+}
+
+function samePosition(a: Point | null | undefined, b: Point | null | undefined): boolean {
+  return a?.x === b?.x && a?.y === b?.y;
 }
 
 export async function readCanvas(env: ToolEnv, detail: "summary" | "cards" | "full", workspaceId?: string) {
@@ -166,6 +193,7 @@ export async function readCanvas(env: ToolEnv, detail: "summary" | "cards" | "fu
       agents: (board.controlWorkspaceId ? byWorkspace.get(board.controlWorkspaceId) ?? [] : []).map(agentRow),
     },
     regions,
+    sections: (board.sections ?? []).filter((s) => !workspaceId || s.workspaceIds.includes(workspaceId)).map(sectionRow),
     ...(hidden ? { hiddenWorkspaces: hidden, hiddenNote: "还有未导入画布的旧工作区，没有列出" } : {}),
     ...(cards ? { cards } : { cardCount: board.cards.length }),
     ...(recent ? { recentMessages: recent } : {}),
@@ -179,7 +207,7 @@ function findCard(board: Board, id: string): Card {
   return card;
 }
 
-const KIND_LABEL: Record<Card["kind"], string> = { note: "便签", link: "链接", todo: "待办" };
+const KIND_LABEL: Record<Card["kind"], string> = { note: "便签", link: "链接", todo: "待办", file: "文件" };
 
 export function canvasTools(session: ToolSession): CanvasTool[] {
   const read = canvasTool(session, {
@@ -187,7 +215,7 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     level: "L0",
     title: "读取画布",
     description:
-      "读取本项目 InfiniPanel 画布的当前状态：项目信息、各工作区框（id/名称/状态/是否收起/固定位置）、每个工作区里的 agent（id/标题/状态/角色/父 agent/是否需要介入）、卡片和最近 10 条画布改动记录。做任何操作前先调用它。detail=summary 只给结构和卡片数量；cards 附带全部卡片；full 再附带最近活跃的若干 agent 的最近几条对话（较慢）。workspaceId 可只看一个工作区。",
+      "读取本项目 InfiniPanel 画布的当前状态：项目信息、主题分区、各工作区框（id/名称/状态/是否收起/固定位置）、每个工作区里的 agent（id/标题/状态/角色/父 agent/是否需要介入）、卡片和最近 10 条画布改动记录。做任何操作前先调用它。detail=summary 只给结构和卡片数量；cards 附带全部卡片；full 再附带最近活跃的若干 agent 的最近几条对话（较慢）。workspaceId 可只看一个工作区。",
     input: z.object({
       detail: z.enum(["summary", "cards", "full"]).default("summary").describe("summary | cards | full"),
       workspaceId: z.string().optional().describe("只读取这个工作区"),
@@ -200,11 +228,14 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     level: "L1",
     title: "新建卡片",
     description:
-      "在画布上新建一张卡片：note 便签、link 链接（需要 url）、todo 待办。给 workspaceId 时卡片放进该工作区框（x/y 是相对框的坐标），否则是自由卡片（x/y 是画布世界坐标）。不给 x/y 时自动放到不重叠的位置。agentId 可关联到某个 agent。",
+      "在画布上新建一张卡片：note 便签、link 链接（需要 url）、todo 待办、file 文件（建议提供 filePath）。给 workspaceId 时卡片放进该工作区框（x/y 是相对框的坐标），否则是自由卡片（x/y 是画布世界坐标）。不给 x/y 时自动放到不重叠的位置。agentId 可关联到某个 agent。",
     input: z.object({
-      kind: CardKindSchema.describe("note | link | todo"),
+      kind: CardKindSchema.describe("note | link | todo | file"),
+      title: z.string().max(120).optional().describe("可选标题"),
       text: z.string().min(1).max(4000).describe("卡片内容"),
       url: z.string().url().optional().describe("link 卡片的地址"),
+      filePath: z.string().max(500).optional().describe("file 卡片的文件路径"),
+      color: CardColorSchema.optional().describe("卡片配色：default | amber | blue | green | rose | purple"),
       workspaceId: z.string().optional().describe("放进哪个工作区框"),
       agentId: z.string().optional().describe("关联的 agent"),
       x: z.number().optional(),
@@ -224,13 +255,17 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
         const card: Card = {
           id,
           kind: input.kind,
+          title: input.title ?? null,
           text: input.text,
           url: input.url ?? null,
+          filePath: input.filePath ?? null,
+          color: input.color ?? null,
           done: false,
           workspaceId,
           agentId: input.agentId ?? null,
           pos,
           createdBy: env.actor,
+          source: "master",
           createdAt: now,
           updatedAt: now,
         };
@@ -244,22 +279,37 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     name: "canvas_card_update",
     level: "L1",
     title: "修改卡片",
-    description: "修改一张卡片的文字、完成状态（todo）或链接。只传要改的字段。",
+    description: "修改一张卡片的标题、文字、完成状态（todo）、配色或链接。只传要改的字段。",
     input: z.object({
       id: z.string().describe("卡片 id"),
+      title: z.string().max(120).nullable().optional(),
       text: z.string().min(1).max(4000).optional(),
       done: z.boolean().optional(),
+      color: CardColorSchema.nullable().optional(),
       url: z.string().url().nullable().optional().describe("null 清除链接"),
+      filePath: z.string().max(500).nullable().optional(),
     }),
     run: async (input, env) => {
-      if (input.text === undefined && input.done === undefined && input.url === undefined) throw new ToolError("没有要修改的字段");
+      if (
+        input.title === undefined &&
+        input.text === undefined &&
+        input.done === undefined &&
+        input.color === undefined &&
+        input.url === undefined &&
+        input.filePath === undefined
+      ) {
+        throw new ToolError("没有要修改的字段");
+      }
       const stored = await mutateBoard(session.projectId, env.actor, "修改卡片", (board) => {
         const card = findCard(board, input.id);
         const next: Card = {
           ...card,
+          ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.text !== undefined ? { text: input.text } : {}),
           ...(input.done !== undefined ? { done: input.done } : {}),
+          ...(input.color !== undefined ? { color: input.color } : {}),
           ...(input.url !== undefined ? { url: input.url } : {}),
+          ...(input.filePath !== undefined ? { filePath: input.filePath } : {}),
           updatedAt: new Date().toISOString(),
         };
         return { ...board, cards: board.cards.map((c) => (c.id === card.id ? next : c)) };
@@ -291,7 +341,7 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     level: "L1",
     title: "调整工作区框",
     description:
-      "收起/展开一个工作区框，或固定它在画布上的位置（x/y 世界坐标）。x/y 传 null 取消固定，回到自动布局。已经固定的框再移动或取消固定需要 L3 权限。",
+      "收起/展开一个工作区框，或固定它在画布上的位置（x/y 世界坐标）。x/y 传 null 取消固定，回到自动布局。已经固定的框再移动或取消固定需要达到项目设置的权限。",
     input: z.object({
       workspaceId: z.string(),
       collapsed: z.boolean().optional(),
@@ -306,21 +356,107 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
       const scope: Scope = await loadScope(env.paseo, session.projectId);
       const ws = requireCanvasWorkspace(scope, input.workspaceId);
       const parts = [input.collapsed === true ? "收起" : input.collapsed === false ? "展开" : "", pin ? "移动" : unpin ? "取消固定" : ""].filter(Boolean);
+      const pinnedLevel = await session.getPinnedMoveMinLevel?.() ?? "L3";
       const stored = await mutateBoard(session.projectId, env.actor, `${parts.join("并")}工作区「${clip(ws.name, 16)}」`, (board) => {
         const current = board.regions[ws.id] ?? { pos: null, collapsed: false };
-        if ((pin || unpin) && current.pos && !levelAtLeast(env.level, "L3")) {
-          throw new ToolError("这个工作区框已经被固定，移动或取消固定需要 L3 权限");
-        }
         const next = {
           pos: pin ? { x: input.x as number, y: input.y as number } : unpin ? null : current.pos,
           collapsed: input.collapsed ?? current.collapsed,
         };
-        if (next.collapsed === current.collapsed && JSON.stringify(next.pos) === JSON.stringify(current.pos)) return board;
+        const moved = !samePosition(next.pos, current.pos);
+        if (moved && current.pos && !levelAtLeast(env.level, pinnedLevel)) {
+          throw new ToolError(`这个工作区框已经被固定，移动或取消固定需要 ${pinnedLevel} 权限`);
+        }
+        if (next.collapsed === current.collapsed && !moved) return board;
         return { ...board, regions: { ...board.regions, [ws.id]: next } };
       });
       return { workspaceId: ws.id, region: stored.board.regions[ws.id], boardRevision: stored.revision };
     },
   });
 
-  return [read, create, update, remove, region];
+  const sectionTitle = z.string().trim().min(1).max(120);
+  const workspaceIds = z.array(z.string()).max(500);
+  const sectionCreate = canvasTool(session, {
+    name: "canvas_section_create",
+    level: "L1",
+    title: "新建主题分区",
+    description: "在本项目画布新建主题分区。可加入已在画布且尚未分组的工作区。返回新分区 id。",
+    input: z.object({ title: sectionTitle, color: CardColorSchema.optional(), workspaceIds: workspaceIds.default([]) }),
+    run: async (input, env) => {
+      const scope = await loadScope(env.paseo, session.projectId);
+      const ids = [...new Set(input.workspaceIds)];
+      for (const id of ids) requireCanvasWorkspace(scope, id);
+      const section: Section = { ...input, id: newId("s"), workspaceIds: ids, collapsed: false, pos: null };
+      const stored = await mutateBoard(session.projectId, env.actor, `新建分区「${clip(section.title, 16)}」`, (board) => {
+        checkSectionMembers(board, ids);
+        return { ...board, sections: [...(board.sections ?? []), section] };
+      });
+      return { section: sectionRow(section), boardRevision: stored.revision };
+    },
+  });
+
+  const sectionUpdate = canvasTool(session, {
+    name: "canvas_section_update",
+    level: "L1",
+    title: "调整主题分区",
+    description: "更新主题分区的标题、配色或收起状态。workspaceIds 替换成员列表，addWorkspaceIds/removeWorkspaceIds 增减成员。pinnedPos 设世界坐标，null 取消固定。移动或取消固定已有位置需要达到项目设置的权限。",
+    input: z.object({
+      id: z.string(),
+      title: sectionTitle.optional(),
+      color: CardColorSchema.nullable().optional(),
+      collapsed: z.boolean().optional(),
+      workspaceIds: workspaceIds.optional(),
+      addWorkspaceIds: workspaceIds.optional(),
+      removeWorkspaceIds: workspaceIds.optional(),
+      pinnedPos: PointSchema.nullable().optional(),
+    }).refine((input) => input.workspaceIds === undefined || (!input.addWorkspaceIds && !input.removeWorkspaceIds),
+      "workspaceIds 不能与增减成员参数同时使用"),
+    run: async ({ id, workspaceIds, addWorkspaceIds, removeWorkspaceIds, pinnedPos, ...fields }, env) => {
+      const additions = workspaceIds ?? addWorkspaceIds;
+      if (additions?.length) {
+        const scope = await loadScope(env.paseo, session.projectId);
+        for (const workspaceId of additions) requireCanvasWorkspace(scope, workspaceId);
+      }
+      const pinnedLevel = await session.getPinnedMoveMinLevel?.() ?? "L3";
+      const stored = await mutateBoard(session.projectId, env.actor, "调整主题分区", (board) => {
+        const section = findSection(board, id);
+        if (pinnedPos !== undefined && section.pos && !samePosition(section.pos, pinnedPos) && !levelAtLeast(env.level, pinnedLevel)) {
+          throw new ToolError(`这个分区已经被固定，移动或取消固定需要 ${pinnedLevel} 权限`);
+        }
+        if (additions) checkSectionMembers(board, additions, id);
+        const removed = new Set(removeWorkspaceIds);
+        const members = workspaceIds ?? [...section.workspaceIds.filter((member) => !removed.has(member)), ...(addWorkspaceIds ?? [])];
+        const next = { ...section, ...fields, workspaceIds: [...new Set(members)], ...(pinnedPos !== undefined ? { pos: pinnedPos } : {}) };
+        if (JSON.stringify(next) === JSON.stringify(section)) return board;
+        return { ...board, sections: board.sections!.map((s) => s.id === id ? next : s) };
+      });
+      return { section: sectionRow(findSection(stored.board, id)), boardRevision: stored.revision };
+    },
+  });
+
+  const sectionRemove = canvasTool(session, {
+    name: "canvas_section_remove",
+    level: "L1",
+    title: "解散主题分区",
+    description: "解散主题分区，保留工作区。非空分区需要 L3 权限，固定分区还需达到项目设置的权限。",
+    input: z.object({ id: z.string() }),
+    run: async ({ id }, env) => {
+      const pinnedLevel = await session.getPinnedMoveMinLevel?.() ?? "L3";
+      const stored = await mutateBoard(session.projectId, env.actor, "解散主题分区", (board) => {
+        const section = findSection(board, id);
+        if (section.pos && !levelAtLeast(env.level, pinnedLevel)) {
+          throw new ToolError(`解散已固定分区需要 ${pinnedLevel} 权限`);
+        }
+        if (section.workspaceIds.length && !levelAtLeast(env.level, "L3")) {
+          throw new ToolError("解散非空分区需要 L3 权限");
+        }
+        const connectors = board.connectors?.filter(({ from, to }) =>
+          !(from.type === "section" && from.id === id) && !(to.type === "section" && to.id === id));
+        return { ...board, sections: board.sections!.filter((s) => s.id !== id), ...(connectors ? { connectors } : {}) };
+      });
+      return { removed: id, boardRevision: stored.revision };
+    },
+  });
+
+  return [read, create, update, remove, region, sectionCreate, sectionUpdate, sectionRemove];
 }

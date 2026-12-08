@@ -132,7 +132,7 @@ try {
   await test("Master gets tools filtered by level, keeping other plugins' tools", async () => {
     const other = { name: "other_tool", description: "x" } as AgentToolDefinition;
     const r = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels, tools: [other] }), api, getLevel);
-    assert.deepEqual(names(r), ["other_tool", "canvas_read", "canvas_card_create", "canvas_card_update", "canvas_card_remove", "canvas_region_update", "workspace_create", "dispatch_task", "send_to_agent"]);
+    assert.deepEqual(names(r), ["other_tool", "canvas_read", "canvas_card_create", "canvas_card_update", "canvas_card_remove", "canvas_region_update", "canvas_section_create", "canvas_section_update", "canvas_section_remove", "workspace_create", "dispatch_task", "send_to_agent"]);
     const r0 = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels }), api, async () => "L0");
     assert.deepEqual(names(r0), ["canvas_read"]);
     const r3 = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels }), api, async () => "L3");
@@ -258,6 +258,39 @@ try {
     err(await call("canvas_region_update", { workspaceId: controlId, collapsed: true }), /控制区/);
     err(await call("canvas_region_update", { workspaceId: wsA.id }), /没有要修改/);
     err(await call("canvas_region_update", { workspaceId: wsA.id, x: 5 }), /同时/);
+  });
+
+  await test("section create, read, membership, pinned policy and removal", async () => {
+    err(await call("canvas_section_create", { title: "Topic", workspaceIds: [otherWs.id] }), /不在本项目/);
+    err(await call("canvas_section_create", { title: "Topic", workspaceIds: [wsOld.id] }), /导入/);
+    const section = ok(await call("canvas_section_create", { title: "Topic", color: "blue", workspaceIds: [wsA.id, wsA.id] })).section;
+    assert.deepEqual(section, { id: section.id, title: "Topic", color: "blue", workspaceIds: [wsA.id], collapsed: false, pinnedPos: null });
+    assert.deepEqual(ok(await call("canvas_read", {})).sections, [section]);
+    err(await call("canvas_section_create", { title: "Duplicate", workspaceIds: [wsA.id] }), /已属于分区/);
+    const pinnedPos = { x: 10, y: 20 };
+    const changed = ok(await call("canvas_section_update", { id: section.id, title: "Revised", color: "green", collapsed: true, pinnedPos })).section;
+    assert.deepEqual(changed, { ...section, title: "Revised", color: "green", collapsed: true, pinnedPos });
+    err(await call("canvas_section_update", { id: section.id, pinnedPos: null }), /L3/);
+    err(await call("canvas_section_remove", { id: section.id }), /L3/);
+
+    const policy = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels }), api, getLevel, async () => "L2");
+    const customCall = (name: string, input: unknown) => {
+      const tool = policy!.tools.find((entry) => entry.name === name)!;
+      return tool.execute(tool.input.parse(input), ctx);
+    };
+    ok(await customCall("canvas_region_update", { workspaceId: wsA.id, x: 2, y: 3 }));
+    ok(await customCall("canvas_region_update", { workspaceId: wsA.id, x: null }));
+    ok(await customCall("canvas_section_update", { id: section.id, pinnedPos: null }));
+    err(await call("canvas_section_remove", { id: section.id }), /非空.*L3/);
+    ok(await call("canvas_section_update", { id: section.id, removeWorkspaceIds: [wsA.id] }));
+    ok(await call("canvas_section_update", { id: section.id, addWorkspaceIds: [wsA.id] }));
+    level = "L3";
+    ok(await call("canvas_section_remove", { id: section.id }));
+    assert.deepEqual(ok(await call("canvas_read", {})).sections, []);
+    assert.ok(fake.workspaces.some((workspace) => workspace.id === wsA.id));
+    level = "L0";
+    err(await call("canvas_section_create", { title: "Denied" }), /L0.*L1/);
+    level = "L2";
   });
 
   await test("workspace_create adds a region", async () => {

@@ -1,7 +1,8 @@
 /// <reference types="node" />
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   BoardSchema,
   emptyBoard,
@@ -38,18 +39,54 @@ function historyDir(projectId: string): string {
 }
 
 async function writeJson(path: string, value: unknown): Promise<void> {
-  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temp, JSON.stringify(value, null, 2), "utf8");
-  await rename(temp, path);
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, JSON.stringify(value, null, 2), { encoding: "utf8", mode: 0o600 });
+    await rename(temp, path);
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
 /** Serialize work per key so concurrent writers cannot interleave. */
 const queues = new Map<string, Promise<unknown>>();
-function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
+export function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
   const previous = queues.get(key) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(task);
   queues.set(key, next);
+  const release = () => { if (queues.get(key) === next) queues.delete(key); };
+  void next.then(release, release);
   return next;
+}
+
+/** A bounded, project-owned document, with atomic writes and no in-memory copy. */
+export function projectDocument<T>(
+  folder: "inbox" | "sidecar",
+  projectId: string,
+  parse: (value: unknown) => T,
+  empty: () => T,
+) {
+  const path = join(pluginDataDir(), folder, `${safeId(projectId)}.json`);
+  async function read(): Promise<T> {
+    try {
+      return parse(JSON.parse(await readFile(path, "utf8")));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+      throw error;
+    }
+  }
+  return {
+    read,
+    update<R>(apply: (value: T) => Promise<R> | R): Promise<R> {
+      return serialized(path, async () => {
+        const value = await read();
+        const result = await apply(value);
+        await mkdir(dirname(path), { recursive: true });
+        await writeJson(path, value);
+        return result;
+      });
+    },
+  };
 }
 
 // ---------- Migration ----------
@@ -75,6 +112,17 @@ function migrate(raw: unknown): StoredBoard {
     importOffered: Boolean(b.importOffered),
   };
   return { revision: doc.revision, board };
+}
+
+export async function listBoardProjectIds(): Promise<string[]> {
+  try {
+    const entries = await readdir(join(pluginDataDir(), "boards"), { withFileTypes: true });
+    return entries.filter((entry) => entry.isFile() && /^[A-Za-z0-9_-]+\.json$/.test(entry.name))
+      .map((entry) => entry.name.slice(0, -5));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 // ---------- Boards ----------

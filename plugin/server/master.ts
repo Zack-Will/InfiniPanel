@@ -9,7 +9,7 @@ import {
   type MasterStatus,
 } from "../shared/orchestration";
 import { listProjects, listWorkspaces } from "./snapshot";
-import { mutateBoard, readStoredBoard } from "./store";
+import { mutateBoard, readStoredBoard, serialized } from "./store";
 
 type AgentEntry = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number];
 type AgentRow = AgentEntry["agent"];
@@ -32,7 +32,7 @@ function labelsOf(agent: AgentRow): Record<string, string> {
   return (agent.labels ?? {}) as Record<string, string>;
 }
 
-async function listProjectAgents(paseo: PaseoApi, projectId: string, includeArchived: boolean): Promise<AgentRow[]> {
+export async function listProjectAgents(paseo: PaseoApi, projectId: string, includeArchived: boolean): Promise<AgentRow[]> {
   const rows: AgentRow[] = [];
   let cursor: string | undefined;
   for (let guard = 0; guard < 50; guard++) {
@@ -94,20 +94,25 @@ export async function masterStatus(paseo: PaseoApi, projectId: string, level: Le
 }
 
 /** Reuse the stored control workspace if Paseo still lists it, else one with the control title, else create it. */
-async function ensureControlWorkspace(
+export function ensureControlWorkspace(
   paseo: PaseoApi,
   projectId: string,
   rootPath: string,
-  storedId: string | null,
-): Promise<{ id: string; created: boolean }> {
-  const workspaces = (await listWorkspaces(paseo, projectId)).filter((w) => !w.archivingAt);
-  const existing = workspaces.find((w) => w.id === storedId) ?? workspaces.find((w) => w.name === CONTROL_WORKSPACE_TITLE);
-  if (existing) return { id: existing.id, created: false };
-  const handle = await paseo.workspaces.create({
-    source: { kind: "directory", path: rootPath, projectId },
-    title: CONTROL_WORKSPACE_TITLE,
+  preferredId: string | null = null,
+): Promise<string> {
+  return serialized(`control:${projectId}`, async () => {
+    const stored = await readStoredBoard(projectId);
+    if (!stored) throw new Error("这个项目还没有画布，请先在 InfiniPanel 中打开它");
+    const workspaces = (await listWorkspaces(paseo, projectId)).filter((w) => !w.archivingAt);
+    const existing = workspaces.find((w) => w.id === (stored.board.controlWorkspaceId ?? preferredId))
+      ?? workspaces.find((w) => w.name === CONTROL_WORKSPACE_TITLE);
+    const control = existing ?? await paseo.workspaces.create({
+      source: { kind: "directory", path: rootPath, projectId },
+      title: CONTROL_WORKSPACE_TITLE,
+    });
+    await recordControl(projectId, control.id, undefined, existing ? "关联控制区" : "创建控制区");
+    return control.id;
   });
-  return { id: handle.id, created: true };
 }
 
 const starting = new Map<string, Promise<MasterStatus>>();
@@ -128,37 +133,34 @@ async function doStart(paseo: PaseoApi, projectId: string, level: Level, model?:
   if (!project) throw new Error(`找不到项目 ${projectId}`);
 
   const live = await findLiveMaster(paseo, projectId, stored.board.masterAgentId);
-  const control = await ensureControlWorkspace(
-    paseo,
-    projectId,
-    project.projectRootPath,
-    stored.board.controlWorkspaceId ?? live?.workspaceId ?? null,
-  );
-  // Record the control workspace first so the canvas never draws it as a region.
-  await recordControl(projectId, control.id, live?.id ?? stored.board.masterAgentId, control.created ? "创建控制区" : "关联控制区");
-  if (live) return status(live, control.id, level);
+  const controlId = await ensureControlWorkspace(paseo, projectId, project.projectRootPath, live?.workspaceId ?? null);
+  if (live) {
+    await recordControl(projectId, controlId, live.id, "关联 Master");
+    return status(live, controlId, level);
+  }
 
   const provider = model?.trim() || (await defaultMasterModel(paseo, projectId));
-  const handle = await paseo.workspaces.ref(control.id).agents.create({
+  const handle = await paseo.workspaces.ref(controlId).agents.create({
     config: { provider, systemPrompt: MASTER_SYSTEM_PROMPT },
     title: MASTER_TITLE,
     labels: { [LABELS.role]: "master", [LABELS.project]: projectId },
   });
-  await recordControl(projectId, control.id, handle.id, "启动 Master");
+  await recordControl(projectId, controlId, handle.id, "启动 Master");
   const created = handle.current();
   return {
     agentId: handle.id,
     status: created?.status ?? handle.status ?? "initializing",
     title: created?.title ?? MASTER_TITLE,
-    controlWorkspaceId: control.id,
+    controlWorkspaceId: controlId,
     level,
   };
 }
 
-function recordControl(projectId: string, controlWorkspaceId: string, masterAgentId: string | null, label: string) {
+function recordControl(projectId: string, controlWorkspaceId: string, masterAgentId: string | undefined, label: string) {
   return mutateBoard(projectId, "user", label, (board) => {
-    if (board.controlWorkspaceId === controlWorkspaceId && board.masterAgentId === masterAgentId) return board;
+    const masterId = masterAgentId ?? board.masterAgentId;
+    if (board.controlWorkspaceId === controlWorkspaceId && board.masterAgentId === masterId) return board;
     const { [controlWorkspaceId]: _drop, ...regions } = board.regions;
-    return { ...board, controlWorkspaceId, masterAgentId, regions };
+    return { ...board, controlWorkspaceId, masterAgentId: masterId, regions };
   });
 }

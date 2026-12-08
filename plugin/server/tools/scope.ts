@@ -14,6 +14,7 @@ export interface ToolSession {
   masterId: string;
   /** Read at every call so lowering the level takes effect without reopening the session. */
   getLevel: () => Promise<Level>;
+  getPinnedMoveMinLevel?: () => Promise<Level>;
 }
 
 export interface ToolEnv {

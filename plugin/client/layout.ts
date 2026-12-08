@@ -1,36 +1,40 @@
-import type { AgentView, Board, Card, CardKind, Point, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
+import type { AgentView, Board, Card, CardKind, Point, Section, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
 
 // ---------- Geometry ----------
 
 export const G = {
-  ctrlW: 300,
-  ctrlH: 210,
-  mainW: 300,
-  mainH: 116,
-  subW: 280,
-  subH: 100,
+  ctrlW: 312,
+  ctrlH: 292,
+  mainW: 304,
+  mainH: 120,
+  subW: 282,
+  subH: 102,
   indent: 26,
   rowGap: 10,
   treeGap: 20,
   regionPad: 16,
-  regionHeader: 46,
-  regionMinW: 340,
-  regionEmptyH: 56,
+  regionHeader: 48,
+  regionFooter: 30,
+  regionMinW: 356,
+  regionEmptyH: 64,
   regionFlowWidth: 1300,
   regionGap: 36,
-  bandLabel: 34,
-  bandGap: 56,
+  sectionPad: 22,
+  sectionTopPad: 38,
+  bandLabel: 36,
+  bandGap: 58,
   capsuleW: 600,
   capsuleH: 50,
   flowWidth: 2900,
-  originX: 360,
+  originX: 376,
   originY: 0,
 } as const;
 
 export const CARD_SIZE: Record<CardKind, { w: number; h: number }> = {
-  note: { w: 240, h: 110 },
-  link: { w: 240, h: 72 },
-  todo: { w: 240, h: 64 },
+  note: { w: 248, h: 124 },
+  link: { w: 248, h: 86 },
+  todo: { w: 248, h: 78 },
+  file: { w: 248, h: 80 },
 };
 
 export const BUCKETS: readonly WorkspaceStatus[] = ["needs_input", "failed", "running", "attention", "done"];
@@ -69,6 +73,8 @@ export interface RegionLayout {
   agentCount: number;
   hiddenArchived: number;
   cardCount: number;
+  todoDone: number;
+  todoTotal: number;
   /** World origin of the region's card lane (right of its agent trees). Region card positions are relative to it. */
   lane: Point;
   /** Agent tone counts, for the collapsed capsule. */
@@ -79,6 +85,16 @@ export interface CardLayout {
   card: Card;
   /** World coordinates. */
   rect: Rect;
+}
+
+export interface SectionLayout {
+  section: Section;
+  rect: Rect;
+  collapsed: boolean;
+  memberCount: number;
+  tones: Partial<Record<Tone, number>>;
+  todoDone: number;
+  todoTotal: number;
 }
 
 export interface BandLabel {
@@ -94,8 +110,18 @@ export interface ArchiveLayout {
   count: number;
 }
 
+export interface VisualLink {
+  id: string;
+  kind: "dispatch" | "reference";
+  from: Point;
+  to: Point;
+  agentId: string;
+  cardId?: string;
+}
+
 export interface CanvasLayout {
   ctrl: Rect & { pinned: boolean };
+  sections: SectionLayout[];
   regions: RegionLayout[];
   cards: CardLayout[];
   bands: BandLabel[];
@@ -229,6 +255,11 @@ function flow(items: { w: number; h: number }[], startX: number, startY: number,
   return { points, bottom: items.length ? y + rowH : startY };
 }
 
+function cardDimensions(card: Card): { w: number; h: number } {
+  if (card.size && card.size.w >= 140 && card.size.h >= 48) return card.size;
+  return CARD_SIZE[card.kind] ?? CARD_SIZE.note;
+}
+
 /** Region body relative to its top-left: agent trees flowed, then anchored cards at their stored positions. */
 function layoutRegionBody(agents: AgentView[], cards: Card[]) {
   const { roots, children } = buildTrees(agents);
@@ -259,13 +290,19 @@ function layoutRegionBody(agents: AgentView[], cards: Card[]) {
   let right = treesRight;
   let bottom = roots.length ? placed.bottom : top + G.regionEmptyH;
   const cardRects: CardLayout[] = cards.map((card) => {
-    const size = CARD_SIZE[card.kind];
+    const size = cardDimensions(card);
     const rect = { x: lane.x + Math.max(0, card.pos.x), y: lane.y + Math.max(0, card.pos.y), w: size.w, h: size.h };
     right = Math.max(right, rect.x + rect.w);
     bottom = Math.max(bottom, rect.y + rect.h);
     return { card, rect };
   });
-  return { nodes, cardRects, lane, w: Math.max(G.regionMinW, right + G.regionPad), h: bottom + G.regionPad };
+  return {
+    nodes,
+    cardRects,
+    lane,
+    w: Math.max(G.regionMinW, right + G.regionPad),
+    h: bottom + G.regionPad + G.regionFooter,
+  };
 }
 
 // ---------- Whole canvas ----------
@@ -292,6 +329,7 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
   const regions: RegionLayout[] = [];
   const cards: CardLayout[] = [];
   const bands: BandLabel[] = [];
+  const sections: SectionLayout[] = [];
   const activity = (w: WorkspaceView) => w.lastActivityAt ?? "";
 
   const makeRegion = (workspace: WorkspaceView) => {
@@ -300,6 +338,8 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
     const state = board.regions[workspace.id];
     const collapsed = Boolean(state?.collapsed) || (board.collapseDone && workspace.status === "done");
     const regionCards = cardsByWs.get(workspace.id) ?? [];
+    const todos = regionCards.filter((c) => c.kind === "todo");
+    const todoDone = todos.filter((c) => c.done).length;
     const tones: Partial<Record<Tone, number>> = {};
     for (const a of agents) {
       const t = agentTone(a);
@@ -318,6 +358,8 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
       agentCount: agents.length,
       hiddenArchived: all.length - agents.length,
       cardCount: regionCards.length,
+      todoDone,
+      todoTotal: todos.length,
       lane: body.lane,
       tones,
     };
@@ -338,12 +380,99 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
     regions.push(region);
   };
 
-  // 1. Live regions: pinned ones where pinned, the rest in one band per status.
-  const live = onCanvas.filter((w) => !w.archived).map(makeRegion);
-  for (const built of live.filter((b) => b.pin)) place(built, built.pin!);
+  // Determine which workspaces belong to thematic sections (Freeform frames).
+  const boardSections = board.sections ?? [];
+  const sectionedWs = new Set<string>();
+  for (const s of boardSections) {
+    for (const wid of s.workspaceIds) sectionedWs.add(wid);
+  }
+
+  // 1. Live regions.
+  const liveAll = onCanvas.filter((w) => !w.archived);
+  const liveById = new Map(liveAll.map((w) => [w.id, makeRegion(w)]));
+
+  // Place pinned unsectioned regions where pinned.
+  for (const [id, built] of liveById) {
+    if (!sectionedWs.has(id) && built.pin) place(built, built.pin);
+  }
+
   let y: number = G.originY;
+
+  // 1a. Thematic sections first (grouped frames or collapsed capsules).
+  for (const section of boardSections) {
+    const members = section.workspaceIds
+      .map((id) => liveById.get(id))
+      .filter((b): b is ReturnType<typeof makeRegion> => Boolean(b));
+    const tones: Partial<Record<Tone, number>> = {};
+    let todoDone = 0;
+    let todoTotal = 0;
+    for (const m of members) {
+      todoDone += m.region.todoDone;
+      todoTotal += m.region.todoTotal;
+      for (const [t, cnt] of Object.entries(m.region.tones)) {
+        const tone = t as Tone;
+        tones[tone] = (tones[tone] ?? 0) + (cnt ?? 0);
+      }
+    }
+
+    if (section.collapsed) {
+      const origin = section.pos ?? { x: G.originX, y };
+      sections.push({
+        section,
+        rect: { x: origin.x, y: origin.y, w: G.capsuleW, h: G.capsuleH },
+        collapsed: true,
+        memberCount: members.length,
+        tones,
+        todoDone,
+        todoTotal,
+      });
+      if (!section.pos) y = origin.y + G.capsuleH + G.bandGap;
+      continue;
+    }
+
+    const origin = section.pos ?? { x: G.originX, y };
+    if (members.length === 0) {
+      sections.push({
+        section,
+        rect: { x: origin.x, y: origin.y, w: 420, h: 120 },
+        collapsed: false,
+        memberCount: 0,
+        tones,
+        todoDone,
+        todoTotal,
+      });
+      if (!section.pos) y = origin.y + 120 + G.bandGap;
+      continue;
+    }
+
+    const innerX = origin.x + G.sectionPad;
+    const innerY = origin.y + G.sectionTopPad;
+    const placed = flow(members.map((m) => m.region.rect), innerX, innerY, G.flowWidth - G.sectionPad * 2, G.regionGap);
+    let maxRight = origin.x + 420;
+    let maxBottom = innerY + 80;
+    members.forEach((m, i) => {
+      const p = m.pin ?? placed.points[i];
+      place(m, p);
+      maxRight = Math.max(maxRight, m.region.rect.x + m.region.rect.w);
+      maxBottom = Math.max(maxBottom, m.region.rect.y + m.region.rect.h);
+    });
+    const rect: Rect = {
+      x: origin.x,
+      y: origin.y,
+      w: maxRight - origin.x + G.sectionPad,
+      h: maxBottom - origin.y + G.sectionPad,
+    };
+    sections.push({ section, rect, collapsed: false, memberCount: members.length, tones, todoDone, todoTotal });
+    if (!section.pos) y = rect.y + rect.h + G.bandGap;
+  }
+
+  // 1b. Unsectioned live regions: one band per status.
+  const unsectioned = Array.from(liveById.entries())
+    .filter(([id]) => !sectionedWs.has(id))
+    .map(([, b]) => b);
+
   for (const bucket of BUCKETS) {
-    const members = live
+    const members = unsectioned
       .filter((b) => !b.pin && b.region.workspace.status === bucket)
       .sort((a, b) => activity(b.region.workspace).localeCompare(activity(a.region.workspace)));
     if (!members.length) continue;
@@ -374,16 +503,68 @@ export function computeLayout(board: Board, snapshot: Snapshot): CanvasLayout {
   // 3. Free cards.
   for (const card of board.cards) {
     if (card.workspaceId) continue;
-    const size = CARD_SIZE[card.kind];
+    const size = cardDimensions(card);
     cards.push({ card, rect: { x: card.pos.x, y: card.pos.y, w: size.w, h: size.h } });
   }
 
-  const all: Rect[] = [ctrl, ...regions.map((r) => r.rect), ...cards.map((c) => c.rect), ...(archive ? [archive.rect] : [])];
+  const all: Rect[] = [
+    ctrl,
+    ...sections.map((s) => s.rect),
+    ...regions.map((r) => r.rect),
+    ...cards.map((c) => c.rect),
+    ...(archive ? [archive.rect] : []),
+  ];
   const minX = Math.min(...all.map((r) => r.x));
   const minY = Math.min(...all.map((r) => r.y));
   const maxX = Math.max(...all.map((r) => r.x + r.w));
   const maxY = Math.max(...all.map((r) => r.y + r.h));
-  return { ctrl, regions, cards, bands, archive, controlAgents, bounds: { x: minX, y: minY, w: maxX - minX, h: maxY - minY } };
+  return {
+    ctrl,
+    sections,
+    regions,
+    cards,
+    bands,
+    archive,
+    controlAgents,
+    bounds: { x: minX, y: minY, w: maxX - minX, h: maxY - minY },
+  };
+}
+
+/** Compute visual connector lines (Master -> dispatched Main, and selected Card -> source Agent). */
+export function computeVisualLinks(layout: CanvasLayout, selectedCardId: string | null, showDispatchWires: boolean): VisualLink[] {
+  const links: VisualLink[] = [];
+  const agentRect = new Map<string, Rect>();
+  for (const region of layout.regions) {
+    for (const node of region.nodes) {
+      agentRect.set(node.agent.id, node.rect);
+      if (showDispatchWires && node.depth === 0 && node.agent.dispatchedBy) {
+        links.push({
+          id: `dispatch:${node.agent.id}`,
+          kind: "dispatch",
+          from: { x: layout.ctrl.x + layout.ctrl.w, y: layout.ctrl.y + 84 },
+          to: { x: node.rect.x, y: node.rect.y + 24 },
+          agentId: node.agent.id,
+        });
+      }
+    }
+  }
+  if (selectedCardId) {
+    const selected = layout.cards.find((c) => c.card.id === selectedCardId);
+    if (selected?.card.agentId) {
+      const target = agentRect.get(selected.card.agentId);
+      if (target) {
+        links.push({
+          id: `ref:${selected.card.id}:${selected.card.agentId}`,
+          kind: "reference",
+          from: { x: selected.rect.x + selected.rect.w / 2, y: selected.rect.y },
+          to: { x: target.x + target.w / 2, y: target.y + target.h },
+          agentId: selected.card.agentId,
+          cardId: selected.card.id,
+        });
+      }
+    }
+  }
+  return links;
 }
 
 export function contains(rect: Rect, p: Point): boolean {

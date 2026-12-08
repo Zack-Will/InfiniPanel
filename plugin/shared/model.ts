@@ -6,6 +6,13 @@ import { z } from "zod";
 export const WorkspaceStatusSchema = z.enum(["needs_input", "failed", "running", "attention", "done"]);
 export type WorkspaceStatus = z.infer<typeof WorkspaceStatusSchema>;
 
+export const DiffStatSchema = z.object({
+  additions: z.number(),
+  deletions: z.number(),
+  filesChanged: z.number().optional(),
+});
+export type DiffStat = z.infer<typeof DiffStatSchema>;
+
 export const WorkspaceViewSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -16,6 +23,10 @@ export const WorkspaceViewSchema = z.object({
   archived: z.boolean(),
   createdAt: z.string().nullable(),
   lastActivityAt: z.string().nullable(),
+  /** Optional git diff summary from Paseo workspace state. */
+  diffStat: DiffStatSchema.nullable().optional(),
+  /** Optional branch name when workspace is a git checkout or worktree. */
+  branch: z.string().nullable().optional(),
 });
 export type WorkspaceView = z.infer<typeof WorkspaceViewSchema>;
 
@@ -32,6 +43,7 @@ export const AgentViewSchema = z.object({
   requiresAttention: z.boolean(),
   attentionReason: z.string().nullable(),
   pendingPermissions: z.number(),
+  pendingPermissionIds: z.array(z.string()).optional(),
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -76,8 +88,14 @@ export const RegionSchema = z.object({
 });
 export type Region = z.infer<typeof RegionSchema>;
 
-export const CardKindSchema = z.enum(["note", "link", "todo"]);
+export const CardKindSchema = z.enum(["note", "link", "todo", "file"]);
 export type CardKind = z.infer<typeof CardKindSchema>;
+
+export const CardColorSchema = z.enum(["default", "amber", "blue", "green", "rose", "purple"]);
+export type CardColor = z.infer<typeof CardColorSchema>;
+
+export const CardSourceSchema = z.enum(["user", "master", "sidecar", "auto"]);
+export type CardSource = z.infer<typeof CardSourceSchema>;
 
 export const CardSchema = z.object({
   id: z.string(),
@@ -94,8 +112,48 @@ export const CardSchema = z.object({
   createdBy: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Optional heading for notes, links, todos, or file cards. */
+  title: z.string().nullable().optional(),
+  /** Optional Freeform-style sticky color tint. */
+  color: CardColorSchema.nullable().optional(),
+  /** File path relative to project root when `kind === "file"`. */
+  filePath: z.string().nullable().optional(),
+  /** Optional semantic origin tag (useful for Sidecar / auto-detected cards). */
+  source: CardSourceSchema.optional(),
+  /** Optional custom size override for future resizable cards. */
+  size: z.object({ w: z.number(), h: z.number() }).nullable().optional(),
 });
 export type Card = z.infer<typeof CardSchema>;
+
+/**
+ * Thematic section frame grouping workspaces on the infinite canvas (Freeform-style frame).
+ * Stored optionally on Board v2 so existing boards remain 100% compatible.
+ */
+export const SectionSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  color: CardColorSchema.nullable().optional(),
+  workspaceIds: z.array(z.string()),
+  collapsed: z.boolean(),
+  pos: PointSchema.nullable().optional(),
+});
+export type Section = z.infer<typeof SectionSchema>;
+
+export const ConnectorEndpointSchema = z.object({
+  type: z.enum(["agent", "workspace", "card", "section", "control"]),
+  id: z.string(),
+});
+export type ConnectorEndpoint = z.infer<typeof ConnectorEndpointSchema>;
+
+/** Optional explicit connector edge between two canvas entities. */
+export const ConnectorSchema = z.object({
+  id: z.string(),
+  from: ConnectorEndpointSchema,
+  to: ConnectorEndpointSchema,
+  kind: z.enum(["dispatch", "reference", "custom"]),
+  label: z.string().nullable().optional(),
+});
+export type Connector = z.infer<typeof ConnectorSchema>;
 
 export const LogEntrySchema = z.object({
   id: z.string(),
@@ -118,6 +176,10 @@ export const BoardSchema = z.object({
   /** Keyed by workspace id. Missing entries use defaults. */
   regions: z.record(z.string(), RegionSchema),
   cards: z.array(CardSchema),
+  /** Optional thematic sections grouping multiple workspace regions. */
+  sections: z.array(SectionSchema).optional(),
+  /** Optional explicit user/agent connectors drawn between elements. */
+  connectors: z.array(ConnectorSchema).optional(),
   /** Pinned position of the control zone. */
   ctrlPos: PointSchema.nullable(),
   /** Workspace that hosts Master and Sidecar; drawn as the control zone, not as a region. */

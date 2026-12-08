@@ -58,7 +58,13 @@ async function listAgents(paseo: PaseoApi, includeArchived: boolean, projectId?:
 }
 
 function toWorkspaceView(row: WorkspaceRow): WorkspaceView {
-  const extra = row as WorkspaceRow & { activityAt?: string | null; statusEnteredAt?: string | null; createdAt?: string | null };
+  const extra = row as WorkspaceRow & {
+    activityAt?: string | null;
+    statusEnteredAt?: string | null;
+    createdAt?: string | null;
+    diffStat?: { additions: number; deletions: number; filesChanged?: number } | null;
+    branch?: string | null;
+  };
   return {
     id: row.id,
     name: row.name,
@@ -68,6 +74,8 @@ function toWorkspaceView(row: WorkspaceRow): WorkspaceView {
     archived: Boolean(row.archivingAt),
     createdAt: extra.createdAt ?? null,
     lastActivityAt: extra.activityAt ?? extra.statusEnteredAt ?? extra.createdAt ?? null,
+    diffStat: extra.diffStat ?? null,
+    branch: extra.branch ?? null,
   };
 }
 
@@ -89,6 +97,7 @@ function toAgentView(entry: AgentEntry): AgentView {
     requiresAttention: Boolean(a.requiresAttention),
     attentionReason: a.attentionReason ?? null,
     pendingPermissions: a.pendingPermissions?.length ?? 0,
+    pendingPermissionIds: a.pendingPermissions?.map((request) => request.id).filter(Boolean),
     archivedAt: a.archivedAt ?? null,
     createdAt: a.createdAt,
     updatedAt: a.updatedAt,

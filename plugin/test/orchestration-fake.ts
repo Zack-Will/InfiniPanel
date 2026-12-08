@@ -16,6 +16,8 @@ export interface FakeAgent {
   createdAt: string;
   requiresAttention?: boolean;
   attentionReason?: string | null;
+  pendingPermissions?: unknown[];
+  thinkingOptionId?: string;
 }
 export interface FakeWorkspace { id: string; name: string; projectId: string; archivingAt: string | null; status: string }
 
@@ -25,6 +27,8 @@ export function makeFake() {
   const workspaces: FakeWorkspace[] = [];
   const agents: FakeAgent[] = [];
   const calls: Array<{ op: string; args: unknown }> = [];
+  const timelines = new Map<string, Array<{ item: Record<string, unknown>; turnId?: string; timestamp?: string; seqEnd?: number }>>();
+  const runReplies: string[] = [];
   let seq = 0;
   const now = () => new Date(Date.UTC(2026, 10, 7, 0, 0, seq++)).toISOString();
 
@@ -42,13 +46,22 @@ export function makeFake() {
     return agent;
   };
   const toEntry = (a: FakeAgent) => ({
-    agent: { ...a, pendingPermissions: [], lastUsage: undefined, activeTurn: null },
+    agent: { ...a, pendingPermissions: a.pendingPermissions ?? [], lastUsage: undefined, activeTurn: null },
     project: { projectKey: workspaces.find((w) => w.id === a.workspaceId)?.projectId ?? PROJECT.projectId },
   });
   const agentRef = (id: string) => ({
     id,
     status: agents.find((a) => a.id === id)?.status ?? null,
     current: () => agents.find((a) => a.id === id) ?? null,
+    refresh: async () => {
+      const agent = agents.find((a) => a.id === id);
+      return agent ? toEntry(agent) : null;
+    },
+    run: async (text: string) => {
+      calls.push({ op: "run", args: { id, text } });
+      agents.find((a) => a.id === id)!.status = "idle";
+      return { status: "idle", lastMessage: runReplies.shift() ?? '{"findings":[]}' };
+    },
     send: async (text: string) => { calls.push({ op: "send", args: { id, text } }); },
     archive: async () => {
       const a = agents.find((x) => x.id === id)!;
@@ -60,7 +73,7 @@ export function makeFake() {
       refetch: async (opts: unknown) => {
         calls.push({ op: "timeline", args: { id, opts } });
         return {
-          entries: [
+          entries: timelines.get(id) ?? [
             { item: { type: "user_message", text: "请实现 X" } },
             { item: { type: "tool_call", name: "shell" } },
             { item: { type: "tool_call", name: "apply_patch" } },
@@ -87,10 +100,10 @@ export function makeFake() {
       ref: (wsId: string) => ({
         id: wsId,
         agents: {
-          create: async (opts: { config: { provider: string; systemPrompt?: string }; title?: string; labels?: Record<string, string>; prompt?: string }) => {
+          create: async (opts: { config: { provider: string; systemPrompt?: string; thinkingOptionId?: string }; title?: string; labels?: Record<string, string>; prompt?: string }) => {
             calls.push({ op: "agents.create", args: { workspaceId: wsId, ...opts } });
             const [provider, model] = opts.config.provider.split("/");
-            const a = addAgent({ workspaceId: wsId, provider, model: model ?? null, title: opts.title ?? null, labels: opts.labels ?? {}, status: "initializing" });
+            const a = addAgent({ workspaceId: wsId, provider, model: model ?? null, thinkingOptionId: opts.config.thinkingOptionId, title: opts.title ?? null, labels: opts.labels ?? {}, status: "initializing" });
             return agentRef(a.id);
           },
         },
@@ -107,5 +120,5 @@ export function makeFake() {
       ref: (id: string) => agentRef(id),
     },
   };
-  return { api: api as unknown as PaseoApi, workspaces, agents, calls, addWorkspace, addAgent };
+  return { api: api as unknown as PaseoApi, workspaces, agents, calls, timelines, runReplies, addWorkspace, addAgent };
 }

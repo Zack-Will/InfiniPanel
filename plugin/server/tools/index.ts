@@ -44,6 +44,7 @@ export async function injectCanvasTools(
   request: PluginSessionOpenRequest,
   paseo: PaseoApi,
   getLevel: (projectId: string) => Promise<Level>,
+  getPinnedMoveMinLevel?: (projectId: string) => Promise<Level>,
 ): Promise<PluginSessionOpenRequest | undefined> {
   const target = await masterSessionFor(request, paseo);
   if (!target) return undefined;
@@ -51,6 +52,7 @@ export async function injectCanvasTools(
     projectId: target.projectId,
     masterId: request.agentId,
     getLevel: () => getLevel(target.projectId),
+    getPinnedMoveMinLevel: getPinnedMoveMinLevel && (() => getPinnedMoveMinLevel(target.projectId)),
   };
   const tools = toolsForLevel(session, await session.getLevel());
   const taken = new Set(request.tools.map((t) => t.name));

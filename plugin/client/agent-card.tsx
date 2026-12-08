@@ -1,9 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { AgentView } from "../shared/model";
-import { agentTone, type Tone, type TreeNode } from "./layout";
+import type { AgentView, Point } from "../shared/model";
 import { ago, attentionText, clock, dateTime, duration, modelLabel, providerGlyph } from "./format";
+import { agentTone, type Tone, type TreeNode } from "./layout";
+import { withAlpha } from "./theme-tokens";
+import { webCursor, webShadow } from "./web";
 
 export function toneColor(theme: PluginTheme, tone: Tone): string {
   const c = theme.colors;
@@ -24,10 +27,32 @@ export function toneColor(theme: PluginTheme, tone: Tone): string {
 export function Dot({ theme, tone, size = 8 }: { theme: PluginTheme; tone: Tone; size?: number }) {
   const color = toneColor(theme, tone);
   if (tone === "run") {
-    // Running: a ring, like Paseo's own lists.
-    return <View style={{ width: size + 2, height: size + 2, borderRadius: (size + 2) / 2, borderWidth: 2, borderColor: color }} />;
+    return (
+      <View
+        style={{
+          width: size + 2,
+          height: size + 2,
+          borderRadius: (size + 2) / 2,
+          borderWidth: 2,
+          borderColor: color,
+          backgroundColor: withAlpha(color, 0.16),
+        }}
+      />
+    );
   }
-  return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />;
+  const glow = tone === "need" || tone === "fail";
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: color,
+        borderWidth: glow ? 2 : 0,
+        borderColor: glow ? withAlpha(color, 0.28) : "transparent",
+      }}
+    />
+  );
 }
 
 function Ticker({ since, color }: { since: string; color: string }) {
@@ -36,10 +61,15 @@ function Ticker({ since, color }: { since: string; color: string }) {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
-  return <Text style={{ color, fontSize: 11, fontVariant: ["tabular-nums"] }}>⏳ {duration(now - Date.parse(since))}</Text>;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+      <Icon name="Clock" size={11} color={color} />
+      <Text style={{ color, fontSize: 11, fontVariant: ["tabular-nums"] }}>{duration(now - Date.parse(since))}</Text>
+    </View>
+  );
 }
 
-function Chip({ theme, children, tint }: { theme: PluginTheme; children: React.ReactNode; tint?: string }) {
+function Chip({ theme, children, tint, bg }: { theme: PluginTheme; children: React.ReactNode; tint?: string; bg?: string }) {
   return (
     <View
       style={{
@@ -49,7 +79,7 @@ function Chip({ theme, children, tint }: { theme: PluginTheme; children: React.R
         paddingHorizontal: 7,
         paddingVertical: 2,
         borderRadius: 7,
-        backgroundColor: theme.colors.surface0,
+        backgroundColor: bg ?? theme.colors.surface0,
         borderWidth: 1,
         borderColor: tint ?? theme.colors.border,
       }}
@@ -63,9 +93,9 @@ function ContextBar({ theme, used, max }: { theme: PluginTheme; used: number; ma
   const pct = Math.max(0, Math.min(1, used / max));
   const color = pct > 0.85 ? theme.colors.statusDanger : pct > 0.6 ? theme.colors.statusWarning : theme.colors.foregroundMuted;
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <View style={{ width: 34, height: 4, borderRadius: 2, backgroundColor: theme.colors.surface0, overflow: "hidden" }}>
-        <View style={{ width: 34 * pct, height: 4, backgroundColor: color }} />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+      <View style={{ width: 38, height: 4, borderRadius: 2, backgroundColor: theme.colors.surface0, overflow: "hidden" }}>
+        <View style={{ width: Math.max(2, 38 * pct), height: 4, borderRadius: 2, backgroundColor: color }} />
       </View>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10, fontVariant: ["tabular-nums"] }}>{Math.round(pct * 100)}%</Text>
     </View>
@@ -89,12 +119,17 @@ export const AgentCard = memo(function AgentCard({
   node,
   theme,
   detail,
+  origin,
+  highlighted,
   onOpen,
 }: {
   node: TreeNode;
   theme: PluginTheme;
   /** false at far zoom: title only. */
   detail: boolean;
+  /** Optional parent region world origin; when passed, card positions in region-local coordinates. */
+  origin?: Point;
+  highlighted?: boolean;
   onOpen(agentId: string): void;
 }) {
   const { agent, rect, depth } = node;
@@ -103,7 +138,9 @@ export const AgentCard = memo(function AgentCard({
   const main = depth === 0;
   const attention = attentionText(agent);
   const kids = childCounts(node.children);
-  const providerTint = agent.provider === "claude" ? c.statusWarning : c.border;
+  const providerTint = agent.provider === "claude" ? withAlpha(c.statusWarning, 0.5) : c.border;
+  const left = origin ? rect.x - origin.x : rect.x;
+  const top = origin ? rect.y - origin.y : rect.y;
 
   return (
     <Pressable
@@ -112,30 +149,69 @@ export const AgentCard = memo(function AgentCard({
       onPress={() => onOpen(agent.id)}
       style={(state) => {
         const hovered = (state as { hovered?: boolean }).hovered === true;
-        return {
-        position: "absolute",
-        left: rect.x,
-        top: rect.y,
-        width: rect.w,
-        height: rect.h,
-        borderRadius: 10,
-        borderWidth: tone === "need" ? 1.5 : 1,
-        borderStyle: agent.role === "master" ? "dashed" : "solid",
-        borderColor: tone === "need" ? c.statusWarning : hovered ? c.accent : c.border,
-        backgroundColor: main ? c.surface2 : c.surface1,
-        paddingHorizontal: 10,
-        paddingVertical: 8,
-        gap: 4,
-        opacity: tone === "archived" ? 0.5 : 1,
-        };
+        const borderColor = highlighted
+          ? c.accent
+          : tone === "need"
+            ? c.statusWarning
+            : tone === "fail"
+              ? c.statusDanger
+              : hovered
+                ? c.accent
+                : c.border;
+        return [
+          {
+            position: "absolute",
+            left,
+            top,
+            width: rect.w,
+            height: rect.h,
+            borderRadius: 12,
+            borderWidth: highlighted || tone === "need" || tone === "fail" ? 1.5 : 1,
+            borderStyle: agent.role === "master" ? "dashed" : "solid",
+            borderColor,
+            backgroundColor: main ? c.surface2 : c.surface1,
+            paddingHorizontal: 11,
+            paddingVertical: 9,
+            gap: 5,
+            opacity: tone === "archived" ? 0.55 : state.pressed ? 0.92 : 1,
+          },
+          main ? webShadow("sm") : null,
+          webCursor("pointer"),
+        ];
       }}
     >
       {detail ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 15 }}>
-          <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11 }}>
-            {node.parentTitle ? `↳ ${node.parentTitle}` : agent.dispatchedBy ? "◆ 由 Master 派发" : main ? "Main" : "Sub"}
-          </Text>
-          {attention ? <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 11, fontWeight: "600" }}>{attention}</Text> : null}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 16 }}>
+          {agent.dispatchedBy ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
+              <Icon name="Sparkles" size={11} color={c.accent} />
+              <Text numberOfLines={1} style={{ color: c.accent, fontSize: 11, fontWeight: "500" }}>
+                Master 派发
+              </Text>
+            </View>
+          ) : (
+            <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11 }}>
+              {node.parentTitle ? `↳ ${node.parentTitle}` : main ? "Main · 手动" : "Sub"}
+            </Text>
+          )}
+          {attention ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 3,
+                paddingHorizontal: 6,
+                paddingVertical: 1,
+                borderRadius: 6,
+                backgroundColor: withAlpha(tone === "fail" ? c.statusDanger : c.statusWarning, 0.16),
+              }}
+            >
+              <Icon name="AlertTriangle" size={10} color={tone === "fail" ? c.statusDanger : c.statusWarning} />
+              <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 10, fontWeight: "600" }}>
+                {attention}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -145,7 +221,13 @@ export const AgentCard = memo(function AgentCard({
         </View>
         <Text
           numberOfLines={main ? 2 : 1}
-          style={{ flex: 1, color: c.foreground, fontSize: detail ? (main ? 14 : 13) : 18, fontWeight: main ? "600" : "500", lineHeight: detail ? 19 : 24 }}
+          style={{
+            flex: 1,
+            color: c.foreground,
+            fontSize: detail ? (main ? 13.5 : 12.5) : 18,
+            fontWeight: main ? "600" : "500",
+            lineHeight: detail ? 18 : 24,
+          }}
         >
           {agent.title ?? "未命名 agent"}
         </Text>
@@ -155,27 +237,29 @@ export const AgentCard = memo(function AgentCard({
         <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "nowrap" }}>
             <Chip theme={theme} tint={providerTint}>
-              <Text style={{ color: agent.provider === "claude" ? c.statusWarning : c.foregroundMuted, fontSize: 11 }}>{providerGlyph(agent.provider)}</Text>
-              <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11 }}>
+              <Text style={{ color: agent.provider === "claude" ? c.statusWarning : c.foregroundMuted, fontSize: 11 }}>
+                {providerGlyph(agent.provider)}
+              </Text>
+              <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, maxWidth: 165 }}>
                 {modelLabel(agent)}
               </Text>
             </Chip>
             {kids.total ? (
               <Chip theme={theme}>
-                <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>⑂</Text>
-                {kids.run ? <Text style={{ color: c.accent, fontSize: 11 }}>◉ {kids.run}</Text> : null}
-                {kids.need ? <Text style={{ color: c.statusWarning, fontSize: 11 }}>● {kids.need}</Text> : null}
-                {kids.review ? <Text style={{ color: c.statusSuccess, fontSize: 11 }}>● {kids.review}</Text> : null}
+                <Icon name="GitBranch" size={11} color={c.foregroundMuted} />
+                {kids.run ? <Text style={{ color: c.accent, fontSize: 11, fontWeight: "600" }}>{kids.run}</Text> : null}
+                {kids.need ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "600" }}>{kids.need}</Text> : null}
+                {kids.review ? <Text style={{ color: c.statusSuccess, fontSize: 11, fontWeight: "600" }}>{kids.review}</Text> : null}
                 {!kids.run && !kids.need && !kids.review ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{kids.total}</Text> : null}
               </Chip>
             ) : null}
           </View>
           <View style={{ flex: 1 }} />
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             {agent.turnStartedAt ? (
               <>
-                <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>🕒 {clock(agent.turnStartedAt)}</Text>
-                <Ticker since={agent.turnStartedAt} color={c.foregroundMuted} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{clock(agent.turnStartedAt)}</Text>
+                <Ticker since={agent.turnStartedAt} color={c.accent} />
               </>
             ) : (
               <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>

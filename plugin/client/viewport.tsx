@@ -1,5 +1,6 @@
 import {
   createContext,
+  forwardRef,
   useCallback,
   useContext,
   useEffect,
@@ -7,7 +8,6 @@ import {
   useMemo,
   useRef,
   useState,
-  forwardRef,
   type ReactNode,
 } from "react";
 import {
@@ -20,13 +20,14 @@ import {
   type PanResponderGestureState,
 } from "react-native";
 import type { Point } from "../shared/model";
+import { attachWheelListener, dotGridStyle, webCursor } from "./web";
 
 export type ZoomLevel = "far" | "mid" | "near";
 
-export const MIN_SCALE = 0.15;
+export const MIN_SCALE = 0.18;
 /** World size in canvas units. Positions are kept non-negative so Android hit-testing reaches every element. */
 export const WORLD = 40000;
-export const MAX_SCALE = 2;
+export const MAX_SCALE = 2.2;
 const FAR_BELOW = 0.45;
 const NEAR_ABOVE = 1.25;
 const LONG_PRESS_MS = 320;
@@ -38,33 +39,57 @@ export function zoomLevelOf(scale: number): ZoomLevel {
   return "mid";
 }
 
+export interface ViewState {
+  x: number;
+  y: number;
+  scale: number;
+}
+
 interface ViewportApi {
   scale(): number;
   panBy(dx: number, dy: number): void;
   setElementActive(active: boolean): void;
+  /** Shared live drag offset per workspace region, so anchored cards glide smoothly with their region. */
+  regionDragOffset(workspaceId: string): Animated.ValueXY;
 }
 
 const ViewportContext = createContext<ViewportApi | null>(null);
 
+export function useRegionDragOffset(workspaceId: string | null): Animated.ValueXY | null {
+  const viewport = useContext(ViewportContext);
+  if (!viewport || !workspaceId) return null;
+  return viewport.regionDragOffset(workspaceId);
+}
+
 export interface ViewportHandle {
-  setView(view: { x: number; y: number; scale: number }): void;
-  getView(): { x: number; y: number; scale: number };
-  /** Fit a world rect. Deferred until the viewport has been measured. */
+  setView(view: ViewState): void;
+  getView(): ViewState;
+  /** Fit a world rect into the viewport. Deferred until measured. */
   fit(rect: { x: number; y: number; w: number; h: number }): void;
+  /** Center and comfortably zoom onto a specific rect (e.g. jump from Outline/Search/Inbox). */
+  focusRect(rect: { x: number; y: number; w: number; h: number }, maxScale?: number): void;
+  /** Zoom around viewport center by a relative factor. */
   zoomBy(factor: number): void;
-  /** Window (page) coordinates → world coordinates, or null when outside the viewport. */
-  pageToWorld(pageX: number, pageY: number): { x: number; y: number } | null;
+  /** Zoom around viewport center to an absolute scale (e.g. 1.0). */
+  zoomTo(scale: number): void;
+  /** Window (page) coordinates -> world coordinates, or null when outside the viewport. */
+  pageToWorld(pageX: number, pageY: number): Point | null;
   /** World point at the center of the viewport. */
-  centerWorld(): { x: number; y: number };
+  centerWorld(): Point;
+  /** Current viewport dimensions in CSS px. */
+  viewportSize(): { w: number; h: number };
 }
 
 interface Props {
   children: ReactNode;
   background: string;
+  dotColor?: string;
   onZoomLevel(level: ZoomLevel): void;
   onScale?(scale: number): void;
-  /** Called after a gesture changes the view (debounce on the caller side). */
-  onViewChange?(view: { x: number; y: number; scale: number }): void;
+  /** Called after a gesture changes the view (debounce persistence on caller side). */
+  onViewChange?(view: ViewState): void;
+  /** Called when the user clicks/taps empty canvas background without dragging. */
+  onBackgroundTap?(): void;
 }
 
 function clampScale(s: number) {
@@ -77,27 +102,60 @@ function distance(touches: readonly { pageX: number; pageY: number }[]) {
 }
 
 export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
-  { children, background, onZoomLevel, onScale, onViewChange },
+  { children, background, dotColor, onZoomLevel, onScale, onViewChange, onBackgroundTap },
   handle,
 ) {
   const tx = useRef(new Animated.Value(40)).current;
-  const ty = useRef(new Animated.Value(40)).current;
-  const sc = useRef(new Animated.Value(0.8)).current;
-  const view = useRef({ x: 40, y: 40, scale: 0.8 });
+  const ty = useRef(new Animated.Value(88)).current;
+  const sc = useRef(new Animated.Value(0.85)).current;
+  const view = useRef<ViewState>({ x: 40, y: 88, scale: 0.85 });
+  const [gridView, setGridView] = useState<ViewState>(view.current);
+  const gridFrame = useRef<ReturnType<typeof setTimeout> | null>(null);
   const size = useRef({ w: 1, h: 1 });
   const origin = useRef({ x: 0, y: 0 });
   const container = useRef<View>(null);
-  const level = useRef<ZoomLevel>(zoomLevelOf(0.8));
+  const level = useRef<ZoomLevel>(zoomLevelOf(0.85));
   const elementActive = useRef(false);
   const measured = useRef(false);
   const pendingFit = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [panning, setPanning] = useState(false);
+
+  const onBackgroundTapRef = useRef(onBackgroundTap);
+  onBackgroundTapRef.current = onBackgroundTap;
+
+  const regionOffsets = useRef(new Map<string, Animated.ValueXY>());
+  const regionDragOffset = useCallback((workspaceId: string) => {
+    let v = regionOffsets.current.get(workspaceId);
+    if (!v) {
+      v = new Animated.ValueXY({ x: 0, y: 0 });
+      regionOffsets.current.set(workspaceId, v);
+    }
+    return v;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (gridFrame.current) clearTimeout(gridFrame.current);
+    };
+  }, []);
+
+  const scheduleGridUpdate = useCallback((next: ViewState) => {
+    if (Platform.OS !== "web" || !dotColor) return;
+    if (gridFrame.current) return;
+    gridFrame.current = setTimeout(() => {
+      gridFrame.current = null;
+      setGridView({ ...view.current });
+    }, 16);
+    void next;
+  }, [dotColor]);
 
   const apply = useCallback(
-    (next: { x: number; y: number; scale: number }) => {
+    (next: ViewState) => {
       view.current = next;
       tx.setValue(next.x);
       ty.setValue(next.y);
       sc.setValue(next.scale);
+      scheduleGridUpdate(next);
       const nextLevel = zoomLevelOf(next.scale);
       if (nextLevel !== level.current) {
         level.current = nextLevel;
@@ -106,17 +164,21 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       onScale?.(next.scale);
       onViewChange?.(next);
     },
-    [tx, ty, sc, onZoomLevel, onScale, onViewChange],
+    [tx, ty, sc, scheduleGridUpdate, onZoomLevel, onScale, onViewChange],
   );
 
   const fitNow = useCallback(
-    (rect: { x: number; y: number; w: number; h: number }) => {
-      const pad = 48;
-      const raw = Math.min((size.current.w - pad * 2) / Math.max(rect.w, 1), (size.current.h - pad * 2) / Math.max(rect.h, 1));
-      // Never fit below a readable scale: a huge board starts at its top-left instead of shrinking to dots.
-      const scale = Math.min(1, Math.max(0.5, raw));
-      const x = raw >= 0.5 ? (size.current.w - rect.w * scale) / 2 - rect.x * scale : pad - rect.x * scale;
-      const y = raw >= 0.5 ? (size.current.h - rect.h * scale) / 2 - rect.y * scale : pad - rect.y * scale;
+    (rect: { x: number; y: number; w: number; h: number }, maxScale = 1, minReadable = 0.5) => {
+      const padTop = 84;
+      const padX = 56;
+      const padBottom = 72;
+      const availW = Math.max(120, size.current.w - padX * 2);
+      const availH = Math.max(120, size.current.h - padTop - padBottom);
+      const raw = Math.min(availW / Math.max(rect.w, 1), availH / Math.max(rect.h, 1));
+      const scale = clampScale(Math.min(maxScale, Math.max(minReadable, raw)));
+      const fits = raw >= minReadable;
+      const x = fits ? padX + (availW - rect.w * scale) / 2 - rect.x * scale : padX - rect.x * scale;
+      const y = fits ? padTop + (availH - rect.h * scale) / 2 - rect.y * scale : padTop - rect.y * scale;
       apply({ x, y, scale });
     },
     [apply],
@@ -138,8 +200,16 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       setView: apply,
       getView: () => view.current,
       zoomBy: (factor) => zoomAt(factor, size.current.w / 2, size.current.h / 2),
+      zoomTo: (target) => {
+        const clamped = clampScale(target);
+        zoomAt(clamped / view.current.scale, size.current.w / 2, size.current.h / 2);
+      },
       fit: (rect) => {
-        if (measured.current) fitNow(rect);
+        if (measured.current) fitNow(rect, 1, 0.5);
+        else pendingFit.current = rect;
+      },
+      focusRect: (rect, maxScale = 1.05) => {
+        if (measured.current) fitNow(rect, maxScale, 0.35);
         else pendingFit.current = rect;
       },
       pageToWorld: (pageX, pageY) => {
@@ -153,6 +223,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         const v = view.current;
         return { x: (size.current.w / 2 - v.x) / v.scale, y: (size.current.h / 2 - v.y) / v.scale };
       },
+      viewportSize: () => ({ ...size.current }),
     }),
     [apply, zoomAt, fitNow],
   );
@@ -164,12 +235,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       setElementActive: (active) => {
         elementActive.current = active;
       },
+      regionDragOffset,
     }),
-    [apply],
+    [apply, regionDragOffset],
   );
 
-  // Background gesture: one finger pans, two fingers pinch.
-  const gesture = useRef({ startX: 0, startY: 0, pinchDist: 0, pinchScale: 1, lastDx: 0, lastDy: 0 });
+  // Background gesture: one finger / left drag pans, two fingers pinch, tap clears selection.
+  const gesture = useRef({ startX: 0, startY: 0, pinchDist: 0, pinchScale: 1, moved: false });
   const responder = useMemo(
     () =>
       PanResponder.create({
@@ -178,11 +250,14 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
           !elementActive.current &&
           (e.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
         onPanResponderGrant: () => {
-          gesture.current = { ...gesture.current, startX: view.current.x, startY: view.current.y, pinchDist: 0, lastDx: 0, lastDy: 0 };
+          gesture.current = { startX: view.current.x, startY: view.current.y, pinchDist: 0, pinchScale: view.current.scale, moved: false };
+          setPanning(true);
         },
         onPanResponderMove: (e, g) => {
           const touches = e.nativeEvent.touches;
+          if (Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP) gesture.current.moved = true;
           if (touches.length >= 2) {
+            gesture.current.moved = true;
             const d = distance(touches);
             const midX = (touches[0].pageX + touches[1].pageX) / 2 - origin.current.x;
             const midY = (touches[0].pageY + touches[1].pageY) / 2 - origin.current.y;
@@ -193,43 +268,33 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
             }
             const target = clampScale(gesture.current.pinchScale * (d / gesture.current.pinchDist));
             zoomAt(target / view.current.scale, midX, midY);
-            gesture.current.lastDx = g.dx;
-            gesture.current.lastDy = g.dy;
             return;
           }
           if (gesture.current.pinchDist) {
-            // Pinch ended with one finger still down: continue as a pan from here.
             gesture.current.pinchDist = 0;
             gesture.current.startX = view.current.x - g.dx;
             gesture.current.startY = view.current.y - g.dy;
           }
           apply({ ...view.current, x: gesture.current.startX + g.dx, y: gesture.current.startY + g.dy });
         },
+        onPanResponderRelease: () => {
+          setPanning(false);
+          if (!gesture.current.moved) onBackgroundTapRef.current?.();
+        },
+        onPanResponderTerminate: () => {
+          setPanning(false);
+        },
         onPanResponderTerminationRequest: () => true,
       }),
     [apply, zoomAt],
   );
 
-  // Web: wheel pans, ctrl/cmd + wheel (and trackpad pinch) zooms.
+  // Web wheel/trackpad pan & zoom (DOM logic isolated in client/web.ts).
   useEffect(() => {
-    if (Platform.OS !== "web") return;
-    const node = container.current as unknown as {
-      addEventListener?: (type: string, fn: (e: WheelLike) => void, opts?: unknown) => void;
-      removeEventListener?: (type: string, fn: (e: WheelLike) => void) => void;
-      getBoundingClientRect?: () => { left: number; top: number };
-    } | null;
-    if (!node?.addEventListener) return;
-    const onWheel = (e: WheelLike) => {
-      e.preventDefault();
-      const box = node.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-      if (e.ctrlKey || e.metaKey) {
-        zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - box.left, e.clientY - box.top);
-      } else {
-        api.panBy(-e.deltaX, -e.deltaY);
-      }
-    };
-    node.addEventListener("wheel", onWheel, { passive: false });
-    return () => node.removeEventListener?.("wheel", onWheel);
+    return attachWheelListener(container.current, {
+      onPan: (dx, dy) => api.panBy(dx, dy),
+      onZoom: (factor, x, y) => zoomAt(factor, x, y),
+    });
   }, [api, zoomAt]);
 
   const onLayout = (e: LayoutChangeEvent) => {
@@ -246,6 +311,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     }
   };
 
+  const bgDotStyle = dotColor ? dotGridStyle(dotColor, gridView) : null;
+
   return (
     <ViewportContext.Provider value={api}>
       <View
@@ -253,12 +320,13 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         onLayout={onLayout}
         style={[
           { flex: 1, overflow: "hidden", backgroundColor: background },
-          // Web: a mouse drag must pan, never start a text selection (which swallows mouse moves).
-          Platform.OS === "web" ? ({ userSelect: "none", cursor: "grab" } as object) : null,
+          bgDotStyle,
+          webCursor(panning ? "grabbing" : "grab"),
         ]}
         {...responder.panHandlers}
       >
         <Animated.View
+          pointerEvents="box-none"
           style={{
             position: "absolute",
             left: 0,
@@ -276,28 +344,21 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   );
 });
 
-interface WheelLike {
-  deltaX: number;
-  deltaY: number;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  clientX: number;
-  clientY: number;
-  preventDefault(): void;
-}
-
 /**
  * Makes an element draggable in world units. On web a drag starts after a small move; on touch
  * devices it needs a long press, and a quick swipe pans the canvas instead.
+ * Pass `sharedOffset` to mirror the live translation into another view (e.g. a region's anchored cards).
  */
 export function useDraggable(options: {
   enabled: boolean;
   onTap?(): void;
   onDrop(delta: Point): void;
   onDragChange?(dragging: boolean): void;
+  sharedOffset?: Animated.ValueXY | null;
 }) {
   const viewport = useContext(ViewportContext);
-  const offset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const localOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const offset = options.sharedOffset ?? localOffset;
   const [dragging, setDragging] = useState(false);
   const opts = useRef(options);
   opts.current = options;
@@ -332,7 +393,9 @@ export function useDraggable(options: {
       s.mode = "pending";
     };
     return PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponder: () => opts.current.enabled || Boolean(opts.current.onTap),
+      onMoveShouldSetPanResponder: (_e, g) =>
+        opts.current.enabled && (Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
       onPanResponderGrant: () => {
         const s = state.current;
         s.mode = "pending";

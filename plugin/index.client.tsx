@@ -3,6 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createBoardScreen } from "./client/board-screen";
 import { createHomeScreen } from "./client/home-screen";
+import { InfiniPanelSettingsScreen } from "./client/settings-screen";
 import { prefsGetRpc } from "./shared/model";
 
 export default function contribute(client: PluginClientContext) {
@@ -10,7 +11,7 @@ export default function contribute(client: PluginClientContext) {
 
   function InfiniPanelItem({ currentScreen, openScreen: open }: PluginSidebarItemProps) {
     const getPrefs = useRpc(prefsGetRpc);
-    // Reopen the last canvas; the project list is one tap away from the canvas toolbar.
+    // Reopen the last canvas; the project list is one tap away from the canvas top bar.
     const onPress = () =>
       getPrefs({})
         .then((prefs) => open(prefs.lastProjectId ? { screenId: "board", params: { projectId: prefs.lastProjectId } } : { screenId: "home" }))
@@ -25,12 +26,18 @@ export default function contribute(client: PluginClientContext) {
       title: (params) => (params.name ? `${params.name} · 画布` : "InfiniPanel 画布"),
       Component: createBoardScreen(openScreen),
     }),
+    client.addSettingsScreen({
+      id: "infinipanel-settings",
+      title: "InfiniPanel",
+      icon: "LayoutDashboard",
+      Component: InfiniPanelSettingsScreen,
+    }),
     client.addSidebarHeaderItem({ id: "infinipanel", title: "InfiniPanel", Component: InfiniPanelItem }),
     client.addCommandCenterItem({
       id: "open",
       title: "打开 InfiniPanel",
       icon: "LayoutDashboard",
-      keywords: ["canvas", "画布", "infinipanel"],
+      keywords: ["canvas", "画布", "infinipanel", "freeform", "无边记"],
       context: "global",
       onSelect: (ctx) => ctx.openScreen({ screenId: "home" }),
     }),

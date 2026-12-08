@@ -1,0 +1,949 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import { useMemo, useRef, useState } from "react";
+import { PanResponder, Pressable, Text, View } from "react-native";
+import type { Board, LogEntry, Point, Snapshot } from "../shared/model";
+import { Dot, toneColor } from "./agent-card";
+import { workspaceTone, type CanvasLayout, type Rect } from "./layout";
+import { chromeSurface, withAlpha } from "./theme-tokens";
+import type { ViewState, ZoomLevel } from "./viewport";
+import { webCursor, webGlass, webShadow } from "./web";
+
+export type DockItemKind = "workspace" | "note" | "todo" | "link" | "file" | "section";
+
+const DOCK_ITEMS: readonly { kind: DockItemKind; icon: string; label: string }[] = [
+  { kind: "workspace", icon: "FolderPlus", label: "工作区" },
+  { kind: "note", icon: "StickyNote", label: "便签" },
+  { kind: "todo", icon: "CheckSquare", label: "待办" },
+  { kind: "link", icon: "Link2", label: "链接" },
+  { kind: "file", icon: "FileText", label: "文件" },
+  { kind: "section", icon: "Layers", label: "分区" },
+];
+
+const DRAG_SLOP = 6;
+
+function PillButton({
+  theme,
+  icon,
+  label,
+  active,
+  badge,
+  badgeTone,
+  disabled,
+  onPress,
+}: {
+  theme: PluginTheme;
+  icon?: string;
+  label?: string;
+  active?: boolean;
+  badge?: number;
+  badgeTone?: "warn" | "accent";
+  disabled?: boolean;
+  onPress(): void;
+}) {
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label ?? icon}
+      disabled={disabled}
+      onPress={onPress}
+      style={(state) => {
+        const hovered = (state as { hovered?: boolean }).hovered === true;
+        return [
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: label ? 10 : 8,
+            paddingVertical: 6,
+            borderRadius: 9,
+            backgroundColor: active ? withAlpha(c.accent, 0.16) : hovered ? withAlpha(c.foreground, 0.07) : "transparent",
+            opacity: disabled ? 0.42 : 1,
+          },
+          webCursor(disabled ? "default" : "pointer"),
+        ];
+      }}
+    >
+      {icon ? <Icon name={icon} size={14} color={active ? c.accent : c.foreground} /> : null}
+      {label ? (
+        <Text numberOfLines={1} style={{ color: active ? c.accent : c.foreground, fontSize: 12.5, fontWeight: active ? "600" : "500" }}>
+          {label}
+        </Text>
+      ) : null}
+      {badge && badge > 0 ? (
+        <View
+          style={{
+            minWidth: 16,
+            height: 16,
+            paddingHorizontal: 4,
+            borderRadius: 8,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: badgeTone === "accent" ? c.accent : c.statusWarning,
+          }}
+        >
+          <Text style={{ color: c.accentForeground, fontSize: 10, fontWeight: "700" }}>{badge > 99 ? "99+" : badge}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+}
+
+// ---------- Apple Freeform Floating Top-Center Creation Dock ----------
+
+function DockButton({
+  item,
+  theme,
+  compact,
+  onGhost,
+  onDrop,
+  onTap,
+}: {
+  item: (typeof DOCK_ITEMS)[number];
+  theme: PluginTheme;
+  compact: boolean;
+  onGhost(g: { kind: DockItemKind; pageX: number; pageY: number } | null): void;
+  onDrop(kind: DockItemKind, pageX: number, pageY: number): void;
+  onTap(kind: DockItemKind): void;
+}) {
+  const c = theme.colors;
+  const moved = useRef(false);
+  const responder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          moved.current = false;
+        },
+        onPanResponderMove: (e, g) => {
+          if (!moved.current && Math.hypot(g.dx, g.dy) < DRAG_SLOP) return;
+          moved.current = true;
+          onGhost({ kind: item.kind, pageX: e.nativeEvent.pageX, pageY: e.nativeEvent.pageY });
+        },
+        onPanResponderRelease: (e) => {
+          onGhost(null);
+          if (moved.current) onDrop(item.kind, e.nativeEvent.pageX, e.nativeEvent.pageY);
+          else onTap(item.kind);
+        },
+        onPanResponderTerminate: () => onGhost(null),
+        onPanResponderTerminationRequest: () => false,
+      }),
+    [item.kind, onGhost, onDrop, onTap],
+  );
+
+  return (
+    <View
+      {...responder.panHandlers}
+      accessibilityRole="button"
+      accessibilityLabel={`添加${item.label}：拖到画布上，或点击添加到视图中央`}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          paddingHorizontal: compact ? 9 : 10,
+          paddingVertical: 6,
+          borderRadius: 9,
+        },
+        webCursor("grab"),
+      ]}
+    >
+      <Icon name={item.icon} size={15} color={c.foreground} />
+      {!compact ? <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>{item.label}</Text> : null}
+    </View>
+  );
+}
+
+export function FloatingTopBar({
+  theme,
+  compact,
+  projectName,
+  viewMode,
+  onChangeViewMode,
+  onSwitchProject,
+  stats,
+  onJumpNeeds,
+  undoLabel,
+  onUndo,
+  inboxUnread,
+  inboxOpen,
+  onToggleInbox,
+  organizeOpen,
+  onToggleOrganize,
+  onOpenSearch,
+  onOpenSettings,
+  onDockDrop,
+  onDockTap,
+  saving,
+}: {
+  theme: PluginTheme;
+  compact: boolean;
+  projectName: string;
+  viewMode: "canvas" | "outline";
+  onChangeViewMode(mode: "canvas" | "outline"): void;
+  onSwitchProject(): void;
+  stats: { running: number; needs: number };
+  onJumpNeeds(): void;
+  undoLabel: string | null;
+  onUndo(): void;
+  inboxUnread: number;
+  inboxOpen: boolean;
+  onToggleInbox(): void;
+  organizeOpen: boolean;
+  onToggleOrganize(): void;
+  onOpenSearch(): void;
+  onOpenSettings(): void;
+  onDockDrop(kind: DockItemKind, pageX: number, pageY: number): void;
+  onDockTap(kind: DockItemKind): void;
+  saving: boolean;
+}) {
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  const [ghost, setGhost] = useState<{ kind: DockItemKind; pageX: number; pageY: number } | null>(null);
+  const rootOrigin = useRef({ x: 0, y: 0 });
+  const rootRef = useRef<View>(null);
+
+  const pillBox = [
+    {
+      flexDirection: "row" as const,
+      alignItems: "center" as const,
+      gap: 2,
+      padding: 4,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: glass.border,
+      backgroundColor: glass.bg,
+    },
+    webGlass(14),
+    webShadow("md"),
+  ];
+
+  const ghostItem = ghost ? DOCK_ITEMS.find((i) => i.kind === ghost.kind) : null;
+
+  return (
+    <View
+      ref={rootRef}
+      pointerEvents="box-none"
+      onLayout={() => rootRef.current?.measureInWindow((x, y) => (rootOrigin.current = { x, y }))}
+      style={{
+        position: "absolute",
+        top: compact ? 8 : 12,
+        left: compact ? 8 : 14,
+        right: compact ? 8 : 14,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        zIndex: 60,
+        overflow: "visible",
+      }}
+    >
+      {/* Left floating pill: Project switcher + View Mode */}
+      <View style={pillBox}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="切换项目"
+          onPress={onSwitchProject}
+          style={[
+            { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 9 },
+            webCursor("pointer"),
+          ]}
+        >
+          <Icon name="LayoutDashboard" size={14} color={c.accent} />
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", maxWidth: compact ? 115 : 170 }}>
+            {projectName}
+          </Text>
+          <Icon name="ChevronDown" size={12} color={c.foregroundMuted} />
+        </Pressable>
+
+        {!compact ? (
+          <>
+            <View style={{ width: 1, height: 18, backgroundColor: c.border, marginHorizontal: 2 }} />
+            <View style={{ flexDirection: "row", backgroundColor: withAlpha(c.surface0, 0.8), borderRadius: 9, padding: 2 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onChangeViewMode("canvas")}
+                style={[
+                  {
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 7,
+                    backgroundColor: viewMode === "canvas" ? c.surface2 : "transparent",
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                <Text style={{ color: viewMode === "canvas" ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: viewMode === "canvas" ? "600" : "400" }}>
+                  画布
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => onChangeViewMode("outline")}
+                style={[
+                  {
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 7,
+                    backgroundColor: viewMode === "outline" ? c.surface2 : "transparent",
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                <Text style={{ color: viewMode === "outline" ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: viewMode === "outline" ? "600" : "400" }}>
+                  大纲
+                </Text>
+              </Pressable>
+            </View>
+            {stats.needs > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={onJumpNeeds}
+                style={[
+                  {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    marginLeft: 4,
+                    paddingHorizontal: 7,
+                    paddingVertical: 4,
+                    borderRadius: 8,
+                    backgroundColor: withAlpha(c.statusWarning, 0.15),
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                <Dot theme={theme} tone="need" size={6} />
+                <Text style={{ color: c.statusWarning, fontSize: 11.5, fontWeight: "600" }}>{stats.needs}</Text>
+              </Pressable>
+            ) : stats.running > 0 ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginLeft: 4, paddingHorizontal: 6 }}>
+                <Dot theme={theme} tone="run" size={6} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{stats.running}</Text>
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </View>
+
+      {/* Center floating Apple Freeform Creation Dock (desktop canvas mode) */}
+      {!compact && viewMode === "canvas" ? (
+        <View style={pillBox}>
+          {DOCK_ITEMS.map((item) => (
+            <DockButton
+              key={item.kind}
+              item={item}
+              theme={theme}
+              compact={false}
+              onGhost={(g) => {
+                rootRef.current?.measureInWindow((x, y) => (rootOrigin.current = { x, y }));
+                setGhost(g);
+              }}
+              onDrop={onDockDrop}
+              onTap={onDockTap}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      {/* Right floating pill: Search / Organize / Undo / Inbox / Settings */}
+      <View style={pillBox}>
+        {saving ? (
+          <View style={{ paddingHorizontal: 6 }}>
+            <Icon name="RefreshCw" size={12} color={c.foregroundMuted} />
+          </View>
+        ) : null}
+        {!compact ? <PillButton theme={theme} icon="Search" onPress={onOpenSearch} /> : null}
+        {undoLabel ? <PillButton theme={theme} icon="Undo2" label={compact ? undefined : "撤销"} onPress={onUndo} /> : null}
+        {!compact ? (
+          <PillButton theme={theme} icon="Sliders" label="整理" active={organizeOpen} onPress={onToggleOrganize} />
+        ) : null}
+        <PillButton theme={theme} icon="Inbox" label={compact ? undefined : "Inbox"} active={inboxOpen} badge={inboxUnread} onPress={onToggleInbox} />
+        {!compact ? <PillButton theme={theme} icon="Settings" onPress={onOpenSettings} /> : null}
+      </View>
+
+      {/* Floating drag ghost when dragging from creation dock */}
+      {ghost && ghostItem ? (
+        <View
+          pointerEvents="none"
+          style={[
+            {
+              position: "absolute",
+              left: ghost.pageX - rootOrigin.current.x - 58,
+              top: ghost.pageY - rootOrigin.current.y - 22,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 12,
+              borderWidth: 1.5,
+              borderStyle: "dashed",
+              borderColor: c.accent,
+              backgroundColor: glass.bg,
+              zIndex: 100,
+            },
+            webGlass(10),
+            webShadow("lg"),
+          ]}
+        >
+          <Icon name={ghostItem.icon} size={14} color={c.accent} />
+          <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{ghostItem.label}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+// ---------- Organize Popover Menu ----------
+
+export function OrganizeMenu({
+  theme,
+  open,
+  board,
+  trayCount,
+  showWires,
+  masterBusy,
+  onClose,
+  onTidyUnpinned,
+  onToggleCollapseDone,
+  onToggleShowArchived,
+  onToggleWires,
+  onOpenImport,
+  onMasterOrganize,
+  onRequestReset,
+}: {
+  theme: PluginTheme;
+  open: boolean;
+  board: Board;
+  trayCount: number;
+  showWires: boolean;
+  masterBusy: boolean;
+  onClose(): void;
+  onTidyUnpinned(): void;
+  onToggleCollapseDone(): void;
+  onToggleShowArchived(): void;
+  onToggleWires(): void;
+  onOpenImport(): void;
+  onMasterOrganize(): void;
+  onRequestReset(): void;
+}) {
+  if (!open) return null;
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+
+  const row = (icon: string, title: string, hint: string, onPress: () => void, danger?: boolean, disabled?: boolean) => (
+    <Pressable
+      key={title}
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={() => {
+        onPress();
+        onClose();
+      }}
+      style={(state) => {
+        const hovered = (state as { hovered?: boolean }).hovered === true;
+        return [
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 10,
+            paddingVertical: 8,
+            borderRadius: 9,
+            backgroundColor: hovered ? withAlpha(c.foreground, 0.06) : "transparent",
+            opacity: disabled ? 0.45 : 1,
+          },
+          webCursor(disabled ? "default" : "pointer"),
+        ];
+      }}
+    >
+      <Icon name={icon} size={14} color={danger ? c.statusDanger : c.foregroundMuted} />
+      <Text style={{ color: danger ? c.statusDanger : c.foreground, fontSize: 13, flex: 1 }}>{title}</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{hint}</Text>
+    </Pressable>
+  );
+
+  return (
+    <View
+      style={[
+        {
+          position: "absolute",
+          top: 62,
+          right: 84,
+          width: 268,
+          borderRadius: 14,
+          borderWidth: 1,
+          borderColor: glass.border,
+          backgroundColor: glass.bg,
+          padding: 6,
+          gap: 2,
+          zIndex: 80,
+        },
+        webGlass(16),
+        webShadow("lg"),
+      ]}
+    >
+      {row("LayoutDashboard", "自动对齐全部工作区", "取消工作区固定", onTidyUnpinned)}
+      {row(board.collapseDone ? "Eye" : "EyeOff", board.collapseDone ? "展开已完成工作区" : "收起已完成工作区", board.collapseDone ? "已收起" : "展开中", onToggleCollapseDone)}
+      {row("Archive", board.showArchived ? "隐藏归档区内容" : "显示归档区内容", board.showArchived ? "显示中" : "已折叠", onToggleShowArchived)}
+      {row("GitBranch", showWires ? "隐藏派发连线" : "显示派发连线", showWires ? "已显示" : "已隐藏", onToggleWires)}
+      {row("FolderPlus", "导入已有工作区", trayCount ? `${trayCount} 待导入` : "已全部导入", onOpenImport, false, trayCount === 0)}
+      <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
+      {row("Wand2", "让 Master 按主题整理", masterBusy ? "执行中…" : "可撤销", onMasterOrganize, false, masterBusy)}
+      <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
+      {row("RotateCcw", "重置全部布局", "含控制区", onRequestReset, true)}
+    </View>
+  );
+}
+
+// ---------- Bottom-Left Floating Zoom Pill ----------
+
+export function FloatingZoomPill({
+  theme,
+  scale,
+  zoom,
+  minimapOpen,
+  compact,
+  onZoomOut,
+  onZoomIn,
+  onReset100,
+  onFit,
+  onToggleMinimap,
+}: {
+  theme: PluginTheme;
+  scale: number;
+  zoom: ZoomLevel;
+  minimapOpen: boolean;
+  compact: boolean;
+  onZoomOut(): void;
+  onZoomIn(): void;
+  onReset100(): void;
+  onFit(): void;
+  onToggleMinimap(): void;
+}) {
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  const zoomText = zoom === "far" ? "远" : zoom === "near" ? "近" : "中";
+  return (
+    <View
+      style={[
+        {
+          position: "absolute",
+          left: compact ? 10 : 14,
+          bottom: compact ? 64 : 14,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 2,
+          padding: 4,
+          borderRadius: 13,
+          borderWidth: 1,
+          borderColor: glass.border,
+          backgroundColor: glass.bg,
+          zIndex: 55,
+        },
+        webGlass(14),
+        webShadow("md"),
+      ]}
+    >
+      <PillButton theme={theme} icon="Minus" onPress={onZoomOut} />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="重置为 100% 缩放"
+        onPress={onReset100}
+        style={[{ paddingHorizontal: 6, paddingVertical: 4, borderRadius: 7 }, webCursor("pointer")]}
+      >
+        <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+          {Math.round(scale * 100)}%
+        </Text>
+      </Pressable>
+      <PillButton theme={theme} icon="Plus" onPress={onZoomIn} />
+      <View style={{ width: 1, height: 16, backgroundColor: c.border, marginHorizontal: 2 }} />
+      <PillButton theme={theme} icon="Maximize2" label={compact ? undefined : "适应"} onPress={onFit} />
+      {!compact ? (
+        <>
+          <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: c.surface0 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{zoomText}</Text>
+          </View>
+          <PillButton theme={theme} icon="Compass" active={minimapOpen} onPress={onToggleMinimap} />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+// ---------- Desktop Floating Minimap ----------
+
+export function Minimap({
+  theme,
+  layout,
+  view,
+  viewportSize,
+  onJumpToWorld,
+}: {
+  theme: PluginTheme;
+  layout: CanvasLayout;
+  view: ViewState;
+  viewportSize: { w: number; h: number };
+  onJumpToWorld(p: Point): void;
+}) {
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  const MAP_W = 196;
+  const MAP_H = 128;
+  const PAD = 10;
+
+  const b = layout.bounds;
+  const bw = Math.max(b.w, 600);
+  const bh = Math.max(b.h, 400);
+  const s = Math.min((MAP_W - PAD * 2) / bw, (MAP_H - PAD * 2) / bh);
+  const ox = PAD + (MAP_W - PAD * 2 - bw * s) / 2 - b.x * s;
+  const oy = PAD + (MAP_H - PAD * 2 - bh * s) / 2 - b.y * s;
+
+  const mapRect = (r: Rect) => ({
+    left: ox + r.x * s,
+    top: oy + r.y * s,
+    width: Math.max(4, r.w * s),
+    height: Math.max(3, r.h * s),
+  });
+
+  const vpWorld: Rect = {
+    x: -view.x / view.scale,
+    y: -view.y / view.scale,
+    w: viewportSize.w / view.scale,
+    h: viewportSize.h / view.scale,
+  };
+  const vpMapped = mapRect(vpWorld);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="缩略图导航：点击跳转画布位置"
+      onPress={(e) => {
+        const lx = e.nativeEvent.locationX;
+        const ly = e.nativeEvent.locationY;
+        onJumpToWorld({ x: (lx - ox) / s, y: (ly - oy) / s });
+      }}
+      style={[
+        {
+          position: "absolute",
+          right: 14,
+          bottom: 14,
+          width: MAP_W,
+          height: MAP_H,
+          borderRadius: 14,
+          borderWidth: 1,
+          borderColor: glass.border,
+          backgroundColor: glass.bg,
+          overflow: "hidden",
+          zIndex: 55,
+        },
+        webGlass(14),
+        webShadow("md"),
+        webCursor("pointer"),
+      ]}
+    >
+      {/* Control zone */}
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          ...mapRect(layout.ctrl),
+          borderRadius: 3,
+          backgroundColor: withAlpha(c.accent, 0.55),
+        }}
+      />
+      {/* Regions */}
+      {layout.regions.map((r) => (
+        <View
+          key={r.key}
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            ...mapRect(r.rect),
+            borderRadius: 3,
+            backgroundColor: withAlpha(toneColor(theme, r.workspace.archived ? "archived" : workspaceTone(r.workspace.status)), 0.5),
+          }}
+        />
+      ))}
+      {/* Free cards */}
+      {layout.cards
+        .filter((x) => !x.card.workspaceId)
+        .map((x) => (
+          <View
+            key={x.card.id}
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              ...mapRect(x.rect),
+              borderRadius: 2,
+              backgroundColor: withAlpha(c.statusWarning, 0.55),
+            }}
+          />
+        ))}
+      {/* Current viewport indicator */}
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          ...vpMapped,
+          borderRadius: 3,
+          borderWidth: 1.5,
+          borderColor: c.accent,
+          backgroundColor: withAlpha(c.accent, 0.1),
+        }}
+      />
+    </Pressable>
+  );
+}
+
+// ---------- Bottom Floating Toast for Agent Canvas Edits ----------
+
+export function AgentChangeToast({
+  theme,
+  entry,
+  actorName,
+  compact,
+  onRevert,
+  onOpenLog,
+  onDismiss,
+}: {
+  theme: PluginTheme;
+  entry: LogEntry | null;
+  actorName: string;
+  compact: boolean;
+  onRevert(logId: string): void;
+  onOpenLog(): void;
+  onDismiss(logId: string): void;
+}) {
+  if (!entry) return null;
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        left: 16,
+        right: 16,
+        bottom: compact ? 66 : 16,
+        alignItems: "center",
+        zIndex: 70,
+      }}
+    >
+      <View
+        style={[
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            maxWidth: 520,
+            paddingHorizontal: 14,
+            paddingVertical: 9,
+            borderRadius: 999,
+            borderWidth: 1,
+            borderColor: withAlpha(c.accent, 0.5),
+            backgroundColor: glass.bg,
+          },
+          webGlass(14),
+          webShadow("lg"),
+        ]}
+      >
+        <Icon name="Sparkles" size={14} color={c.accent} />
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, flexShrink: 1 }}>
+          {actorName}：{entry.label}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={() => onRevert(entry.id)} style={webCursor("pointer")}>
+          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>撤销</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={onOpenLog} style={webCursor("pointer")}>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>历史</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="关闭提示" onPress={() => onDismiss(entry.id)} style={webCursor("pointer")}>
+          <Icon name="X" size={13} color={c.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+// ---------- Compact Mobile Bottom Bar (matching wireframes v0.4 §02) ----------
+
+export function CompactBottomBar({
+  theme,
+  viewMode,
+  onChangeViewMode,
+  onOpenAddSheet,
+  onOpenOrganizeSheet,
+  onOpenSettings,
+}: {
+  theme: PluginTheme;
+  viewMode: "canvas" | "outline";
+  onChangeViewMode(mode: "canvas" | "outline"): void;
+  onOpenAddSheet(): void;
+  onOpenOrganizeSheet(): void;
+  onOpenSettings(): void;
+}) {
+  const c = theme.colors;
+  const tab = (icon: string, label: string, active: boolean, onPress: () => void) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 3, paddingVertical: 8 }}
+    >
+      <Icon name={icon} size={17} color={active ? c.accent : c.foregroundMuted} />
+      <Text style={{ color: active ? c.accent : c.foregroundMuted, fontSize: 10.5, fontWeight: active ? "600" : "400" }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        borderTopWidth: 1,
+        borderTopColor: c.border,
+        backgroundColor: c.surface1,
+        paddingHorizontal: 8,
+      }}
+    >
+      {tab("LayoutDashboard", "画布", viewMode === "canvas", () => onChangeViewMode("canvas"))}
+      {tab("ListTree", "大纲", viewMode === "outline", () => onChangeViewMode("outline"))}
+      {tab("Plus", "新建", false, onOpenAddSheet)}
+      {tab("Sliders", "整理", false, onOpenOrganizeSheet)}
+      {tab("Settings", "设置", false, onOpenSettings)}
+    </View>
+  );
+}
+
+// ---------- Quick Canvas Search Modal (shortcut `/`) ----------
+
+export function QuickSearchModal({
+  open,
+  theme,
+  layout,
+  snapshot,
+  onClose,
+  onFocusRect,
+  onOpenAgent,
+}: {
+  open: boolean;
+  theme: PluginTheme;
+  layout: CanvasLayout;
+  snapshot: Snapshot;
+  onClose(): void;
+  onFocusRect(rect: Rect, selectCardId?: string): void;
+  onOpenAgent(agentId: string): void;
+}) {
+  const c = theme.colors;
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+
+  const matches = useMemo(() => {
+    const out: { id: string; kind: string; icon: string; title: string; subtitle: string; run: () => void }[] = [];
+    for (const r of layout.regions) {
+      if (!q || r.workspace.name.toLowerCase().includes(q)) {
+        out.push({
+          id: `r:${r.workspace.id}`,
+          kind: "工作区",
+          icon: "Folder",
+          title: r.workspace.name,
+          subtitle: `${r.agentCount} agent · ${r.cardCount} 卡片`,
+          run: () => onFocusRect(r.rect),
+        });
+      }
+      for (const n of r.nodes) {
+        const title = n.agent.title ?? n.agent.id;
+        if (!q || title.toLowerCase().includes(q) || (n.agent.model ?? "").toLowerCase().includes(q)) {
+          out.push({
+            id: `a:${n.agent.id}`,
+            kind: n.depth === 0 ? "Main" : "Sub",
+            icon: "Bot",
+            title,
+            subtitle: `位于「${r.workspace.name}」`,
+            run: () => onOpenAgent(n.agent.id),
+          });
+        }
+      }
+    }
+    for (const cl of layout.cards) {
+      const hay = `${cl.card.title ?? ""} ${cl.card.text} ${cl.card.filePath ?? ""} ${cl.card.url ?? ""}`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        out.push({
+          id: `c:${cl.card.id}`,
+          kind: cl.card.kind,
+          icon: cl.card.kind === "todo" ? "CheckSquare" : cl.card.kind === "link" ? "Link2" : cl.card.kind === "file" ? "FileText" : "StickyNote",
+          title: cl.card.title || cl.card.text || cl.card.filePath || cl.card.url || "卡片",
+          subtitle: cl.card.workspaceId ? `归属「${snapshot.workspaces.find((w) => w.id === cl.card.workspaceId)?.name ?? "工作区"}」` : "自由卡片",
+          run: () => onFocusRect(cl.rect, cl.card.id),
+        });
+      }
+    }
+    return out.slice(0, 30);
+  }, [layout, snapshot, q, onFocusRect, onOpenAgent]);
+
+  return (
+    <Modal title="在画布中定位" open={open} onOpenChange={(o) => !o && onClose()}>
+      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 16, gap: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 10, backgroundColor: c.surface0 }}>
+          <Icon name="Search" size={14} color={c.foregroundMuted} />
+          <TextInput
+            autoFocus
+            value={query}
+            onChangeText={setQuery}
+            placeholder="搜索工作区、agent 或卡片…"
+            placeholderTextColor={c.foregroundMuted}
+            style={{ flex: 1, color: c.foreground, fontSize: 13.5, paddingVertical: 8 }}
+          />
+          {query ? (
+            <Pressable accessibilityRole="button" onPress={() => setQuery("")}>
+              <Icon name="X" size={13} color={c.foregroundMuted} />
+            </Pressable>
+          ) : null}
+        </View>
+        <ScrollView style={{ maxHeight: 320 }}>
+          {matches.length === 0 ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, padding: 16, textAlign: "center" }}>没有找到匹配项</Text>
+          ) : (
+            matches.map((m) => (
+              <Pressable
+                key={m.id}
+                accessibilityRole="button"
+                onPress={() => {
+                  m.run();
+                  onClose();
+                }}
+                style={(state) => {
+                  const hovered = (state as { hovered?: boolean }).hovered === true;
+                  return [
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 10,
+                      paddingHorizontal: 10,
+                      paddingVertical: 9,
+                      borderRadius: 9,
+                      backgroundColor: hovered ? c.surface2 : "transparent",
+                    },
+                    webCursor("pointer"),
+                  ];
+                }}
+              >
+                <Icon name={m.icon} size={14} color={c.accent} />
+                <View style={{ flex: 1, gap: 1 }}>
+                  <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>
+                    {m.title}
+                  </Text>
+                  <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
+                    {m.subtitle}
+                  </Text>
+                </View>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{m.kind}</Text>
+              </Pressable>
+            ))
+          )}
+        </ScrollView>
+      </Modal.Content>
+    </Modal>
+  );
+}
