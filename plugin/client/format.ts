@@ -54,10 +54,10 @@ export function duration(ms: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-/** `刚刚`, `21m`, `3h`, `2d`. */
-export function ago(iso: string, now = Date.now()): string {
+/** `just now` / `刚刚`, `21m`, `3h`, `2d`. */
+export function ago(iso: string, isZh = true, now = Date.now()): string {
   const s = Math.floor((now - Date.parse(iso)) / 1000);
-  if (s < 60) return "刚刚";
+  if (s < 60) return isZh ? "刚刚" : "just now";
   const m = Math.floor(s / 60);
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
@@ -65,9 +65,9 @@ export function ago(iso: string, now = Date.now()): string {
   return `${Math.floor(h / 24)}d`;
 }
 
-export function attentionText(agent: AgentView): string | null {
-  if (agent.pendingPermissions > 0) return `等待权限 ${agent.pendingPermissions}`;
-  if (agent.requiresAttention && agent.attentionReason === "error") return "出错";
-  if (agent.requiresAttention && agent.attentionReason === "permission") return "等待权限";
+export function attentionText(agent: AgentView, isZh = true): string | null {
+  if (agent.pendingPermissions > 0) return isZh ? `等待权限 ${agent.pendingPermissions}` : `Approval ${agent.pendingPermissions}`;
+  if (agent.requiresAttention && agent.attentionReason === "error") return isZh ? "出错" : "Error";
+  if (agent.requiresAttention && agent.attentionReason === "permission") return isZh ? "等待权限" : "Approval";
   return null;
 }

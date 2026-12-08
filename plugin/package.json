@@ -1,11 +1,13 @@
 {
   "name": "infinipanel",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Infinite Freeform canvas for each Paseo project: workspaces, agent trees, Markdown notes, todo hub, and orchestration.",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.*.md",
+    "assets/",
     "index.client.ts",
     "index.client.tsx",
     "index.server.ts",

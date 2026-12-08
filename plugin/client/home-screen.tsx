@@ -4,6 +4,7 @@ import { Icon, Loading, ScrollView, TextInput } from "@getpaseo/plugin/client/ui
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { projectsRpc } from "../shared/model";
+import { useLang } from "./i18n";
 import { withAlpha } from "./theme-tokens";
 import { webCursor, webShadow } from "./web";
 
@@ -12,6 +13,7 @@ type ProjectRow = Awaited<ReturnType<ReturnType<typeof useRpc<typeof projectsRpc
 export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => void) {
   return function HomeScreen({ theme, layout }: PluginScreenProps) {
     const c = theme.colors;
+    const { L } = useLang();
     const listProjects = useRpc(projectsRpc);
     const [rows, setRows] = useState<ProjectRow[] | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -44,7 +46,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
       return (
         <View style={{ flex: 1, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center", padding: 24, gap: 8 }}>
           <Icon name="AlertTriangle" size={24} color={c.statusDanger} />
-          <Text style={{ color: c.statusDanger, fontSize: 13.5 }}>加载项目失败：{error}</Text>
+          <Text style={{ color: c.statusDanger, fontSize: 13.5 }}>{L(`Failed to load projects: ${error}`, `加载项目失败：${error}`)}</Text>
         </View>
       );
     }
@@ -73,7 +75,10 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
               <Text style={{ color: c.foreground, fontSize: 22, fontWeight: "700" }}>InfiniPanel</Text>
             </View>
             <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
-              每个 Paseo 项目一张无限画布 · {rows.length} 个项目，{boardCount} 张画布已创建
+              {L(
+                `An infinite canvas for every Paseo project · ${rows.length} projects, ${boardCount} active boards`,
+                `每个 Paseo 项目一张无限画布 · ${rows.length} 个项目，${boardCount} 张画布已创建`,
+              )}
             </Text>
           </View>
 
@@ -96,7 +101,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
               <TextInput
                 value={query}
                 onChangeText={setQuery}
-                placeholder="搜索项目…"
+                placeholder={L("Search projects…", "搜索项目…")}
                 placeholderTextColor={c.foregroundMuted}
                 style={{ flex: 1, color: c.foreground, fontSize: 13, paddingVertical: 7 }}
               />
@@ -117,7 +122,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
               ]}
             >
               <Text style={{ color: onlyBoards ? c.accent : c.foregroundMuted, fontSize: 12.5, fontWeight: onlyBoards ? "600" : "400" }}>
-                仅看已有画布
+                {L("Boards only", "仅看已有画布")}
               </Text>
             </Pressable>
           </View>
@@ -127,7 +132,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
         {filtered.length === 0 ? (
           <View style={{ padding: 36, alignItems: "center", borderRadius: 16, borderWidth: 1, borderStyle: "dashed", borderColor: c.border, gap: 6 }}>
             <Icon name="Folder" size={24} color={c.foregroundMuted} />
-            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>没有找到匹配的项目</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>{L("No matching projects found", "没有找到匹配的项目")}</Text>
           </View>
         ) : (
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
@@ -135,7 +140,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
               <Pressable
                 key={p.id}
                 accessibilityRole="button"
-                accessibilityLabel={`打开 ${p.name} 的画布`}
+                accessibilityLabel={L(`Open ${p.name} canvas`, `打开 ${p.name} 的画布`)}
                 onPress={() => openScreen({ screenId: "board", params: { projectId: p.id, name: p.name } })}
                 style={(state) => {
                   const hovered = (state as { hovered?: boolean }).hovered === true;
@@ -181,7 +186,9 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
                 </View>
 
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{p.workspaceCount} 个工作区</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                    {L(`${p.workspaceCount} workspace${p.workspaceCount === 1 ? "" : "s"}`, `${p.workspaceCount} 个工作区`)}
+                  </Text>
                   <View
                     style={{
                       paddingHorizontal: 8,
@@ -191,7 +198,7 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
                     }}
                   >
                     <Text style={{ color: p.hasBoard ? c.accent : c.foregroundMuted, fontSize: 11, fontWeight: p.hasBoard ? "600" : "400" }}>
-                      {p.hasBoard ? "打开画布" : "新建画布"}
+                      {p.hasBoard ? L("Open canvas", "打开画布") : L("New canvas", "新建画布")}
                     </Text>
                   </View>
                 </View>

@@ -4,6 +4,7 @@ import { memo, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AgentView, Point } from "../shared/model";
 import { ago, attentionText, clock, dateTime, duration, modelLabel } from "./format";
+import { useLang } from "./i18n";
 import { agentTone, type Tone, type TreeNode } from "./layout";
 import { ModelIcon } from "./model-icon";
 import { withAlpha } from "./theme-tokens";
@@ -135,9 +136,10 @@ export const AgentCard = memo(function AgentCard({
 }) {
   const { agent, rect, depth } = node;
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const tone = agentTone(agent);
   const main = depth === 0;
-  const attention = attentionText(agent);
+  const attention = attentionText(agent, isZh);
   const kids = childCounts(node.children);
   const left = origin ? rect.x - origin.x : rect.x;
   const top = origin ? rect.y - origin.y : rect.y;
@@ -145,7 +147,7 @@ export const AgentCard = memo(function AgentCard({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`打开 ${agent.title ?? agent.id}`}
+      accessibilityLabel={L(`Open ${agent.title ?? agent.id}`, `打开 ${agent.title ?? agent.id}`)}
       onPress={() => onOpen(agent.id)}
       style={(state) => {
         const hovered = (state as { hovered?: boolean }).hovered === true;
@@ -186,12 +188,12 @@ export const AgentCard = memo(function AgentCard({
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
               <Icon name="Sparkles" size={11} color={c.accent} />
               <Text numberOfLines={1} style={{ color: c.accent, fontSize: 11, fontWeight: "500" }}>
-                Master 派发
+                {L("Master dispatched", "Master 派发")}
               </Text>
             </View>
           ) : (
             <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11 }}>
-              {node.parentTitle ? `↳ ${node.parentTitle}` : main ? "Main · 手动" : "Sub"}
+              {node.parentTitle ? `↳ ${node.parentTitle}` : main ? L("Main · Manual", "Main · 手动") : "Sub"}
             </Text>
           )}
           {attention ? (
@@ -229,7 +231,7 @@ export const AgentCard = memo(function AgentCard({
             lineHeight: detail ? 18 : 24,
           }}
         >
-          {agent.title ?? "未命名 agent"}
+          {agent.title ?? L("Untitled agent", "未命名 agent")}
         </Text>
       </View>
 
@@ -261,7 +263,7 @@ export const AgentCard = memo(function AgentCard({
               </>
             ) : (
               <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                {ago(agent.updatedAt)} · {dateTime(agent.updatedAt)}
+                {ago(agent.updatedAt, isZh)} · {dateTime(agent.updatedAt)}
               </Text>
             )}
             <View style={{ flex: 1 }} />

@@ -2,7 +2,9 @@
 
 InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an infinite Freeform-style canvas alongside an outline view — bringing workspaces, Main/Sub agent trees, Markdown sticky notes, aggregated todos, embedded agent chat, Master orchestration, and Sidecar patrols onto one live board.
 
-> **Version:** `v0.1.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android)
+> **Version:** `v0.2.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文
+
+![InfiniPanel Canvas](plugin/assets/screenshot-canvas-en.png)
 
 ## Features
 
@@ -32,7 +34,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 Install directly from GitHub on any Paseo `>= 0.20.0` daemon:
 
 ```bash
-paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.1.0
+paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.2.0
 ```
 
 Or install from a local clone for development:

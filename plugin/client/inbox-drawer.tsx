@@ -6,6 +6,7 @@ import type { InboxItem, SidecarReport } from "../shared/contracts";
 import type { LogEntry } from "../shared/model";
 import { Dot } from "./agent-card";
 import { ago } from "./format";
+import { useLang } from "./i18n";
 import type { Tone } from "./layout";
 import { PermissionActionRow, type PermissionRespondHandler } from "./permission-banner";
 import { chromeSurface, withAlpha } from "./theme-tokens";
@@ -75,6 +76,7 @@ export function InboxDrawer({
   onRunSidecar(): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const glass = chromeSurface(theme);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [readFilter, setReadFilter] = useState<ReadFilter>("all");
@@ -92,9 +94,9 @@ export function InboxDrawer({
       <View style={{ flexDirection: "row", backgroundColor: c.surface0, borderRadius: 9, padding: 2 }}>
         {(
           [
-            { id: "inbox", label: `通知 (${items.length})` },
-            { id: "log", label: `历史 (${log.length})` },
-            { id: "sidecar", label: "巡检报告" },
+            { id: "inbox", label: L(`Inbox (${items.length})`, `通知 (${items.length})`) },
+            { id: "log", label: L(`History (${log.length})`, `历史 (${log.length})`) },
+            { id: "sidecar", label: L("Patrol", "巡检报告") },
           ] as const
         ).map((t) => {
           const on = tab === t.id;
@@ -120,15 +122,15 @@ export function InboxDrawer({
         })}
       </View>
 
-      {/* Sub-page toolbar inside 通知: read-state filter + mark-all-read action */}
+      {/* Sub-page toolbar inside Inbox: read-state filter + mark-all-read action */}
       {tab === "inbox" ? (
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
             {(
               [
-                { id: "all", label: `全部 (${items.length})` },
-                { id: "unread", label: `未读 (${unreadCount})` },
-                { id: "read", label: `已读 (${readCount})` },
+                { id: "all", label: L(`All (${items.length})`, `全部 (${items.length})`) },
+                { id: "unread", label: L(`Unread (${unreadCount})`, `未读 (${unreadCount})`) },
+                { id: "read", label: L(`Read (${readCount})`, `已读 (${readCount})`) },
               ] as const
             ).map((f) => {
               const on = readFilter === f.id;
@@ -176,7 +178,7 @@ export function InboxDrawer({
           >
             <Icon name="Check" size={11} color={unreadCount > 0 ? c.accent : c.foregroundMuted} />
             <Text style={{ color: unreadCount > 0 ? c.accent : c.foregroundMuted, fontSize: 11, fontWeight: unreadCount > 0 ? "600" : "400" }}>
-              {unreadCount > 0 ? "全部已读" : "已全部已读"}
+              {unreadCount > 0 ? L("Mark all read", "全部已读") : L("All read", "已全部已读")}
             </Text>
           </Pressable>
         </View>
@@ -189,10 +191,10 @@ export function InboxDrawer({
               <Icon name="Inbox" size={22} color={c.foregroundMuted} />
               <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>
                 {items.length === 0
-                  ? "暂无未处理的通知或告警"
+                  ? L("No pending notifications or alerts", "暂无未处理的通知或告警")
                   : readFilter === "unread"
-                    ? "没有未读通知"
-                    : "暂无已读通知"}
+                    ? L("No unread notifications", "没有未读通知")
+                    : L("No read notifications", "暂无已读通知")}
               </Text>
             </View>
           ) : (
@@ -227,13 +229,15 @@ export function InboxDrawer({
                         <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600", flexShrink: 1 }}>{item.title}</Text>
                         {isBatch ? (
                           <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5, backgroundColor: withAlpha(c.accent, 0.16) }}>
-                            <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{item.batchCount} 处</Text>
+                            <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>
+                              {L(`${item.batchCount} items`, `${item.batchCount} 处`)}
+                            </Text>
                           </View>
                         ) : null}
                       </View>
                       <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>{item.detail}</Text>
                     </View>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{ago(item.createdAt)}</Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{ago(item.createdAt, isZh)}</Text>
                   </View>
 
                   {/* Inline permission quick-approval buttons */}
@@ -251,12 +255,12 @@ export function InboxDrawer({
 
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingLeft: 15 }}>
                     {item.agentId && item.actions.includes("open_agent") ? (
-                      <MiniChip theme={theme} label="查看对话" accent onPress={() => onOpenAgent(item.agentId!)} />
+                      <MiniChip theme={theme} label={L("Open chat", "查看对话")} accent onPress={() => onOpenAgent(item.agentId!)} />
                     ) : null}
                     {item.workspaceId && item.actions.includes("locate") ? (
                       <MiniChip
                         theme={theme}
-                        label="定位"
+                        label={L("Locate", "定位")}
                         onPress={() => {
                           onLocateWorkspace(item.workspaceId!);
                           onClose();
@@ -266,24 +270,24 @@ export function InboxDrawer({
                     {isBatch && item.batchId ? (
                       <MiniChip
                         theme={theme}
-                        label={`撤销整批 (${item.batchCount})`}
+                        label={L(`Undo batch (${item.batchCount})`, `撤销整批 (${item.batchCount})`)}
                         accent
                         onPress={() => (item.actions.includes("revert") ? run("revert") : onRevertBatch(item.batchId!))}
                       />
                     ) : item.logId && item.actions.includes("revert") ? (
-                      <MiniChip theme={theme} label="撤销" accent onPress={() => run("revert")} />
+                      <MiniChip theme={theme} label={L("Undo", "撤销")} accent onPress={() => run("revert")} />
                     ) : null}
                     {item.actions.includes("convert_to_todo") ? (
-                      <MiniChip theme={theme} label="转待办" onPress={() => run("convert_to_todo")} />
+                      <MiniChip theme={theme} label={L("Create todo", "转待办")} onPress={() => run("convert_to_todo")} />
                     ) : null}
                     {item.actions.includes("send_to_master") ? (
-                      <MiniChip theme={theme} label="发给 Master" onPress={() => run("send_to_master")} />
+                      <MiniChip theme={theme} label={L("Send to Master", "发给 Master")} onPress={() => run("send_to_master")} />
                     ) : null}
                     {!item.read && onMarkItemRead ? (
-                      <MiniChip theme={theme} label="标为已读" onPress={() => onMarkItemRead(item.id)} />
+                      <MiniChip theme={theme} label={L("Mark read", "标为已读")} onPress={() => onMarkItemRead(item.id)} />
                     ) : null}
                     {item.actions.includes("dismiss") ? (
-                      <MiniChip theme={theme} label="忽略" onPress={() => run("dismiss")} />
+                      <MiniChip theme={theme} label={L("Dismiss", "忽略")} onPress={() => run("dismiss")} />
                     ) : null}
                   </View>
                 </View>
@@ -293,7 +297,7 @@ export function InboxDrawer({
         ) : tab === "log" ? (
           log.length === 0 ? (
             <View style={{ padding: 24, alignItems: "center" }}>
-              <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>还没有画布操作历史</Text>
+              <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>{L("No canvas history yet", "还没有画布操作历史")}</Text>
             </View>
           ) : (
             [...log].reverse().map((entry) => {
@@ -322,7 +326,7 @@ export function InboxDrawer({
                     }}
                   >
                     <Text style={{ color: isAgent ? c.accent : c.foregroundMuted, fontSize: 10.5, fontWeight: "600" }}>
-                      {isAgent ? actorName(entry.actor) : "用户"}
+                      {isAgent ? actorName(entry.actor) : L("User", "用户")}
                     </Text>
                   </View>
                   <View style={{ flex: 1, gap: 1 }}>
@@ -330,14 +334,14 @@ export function InboxDrawer({
                       {entry.label}
                     </Text>
                     <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
-                      {ago(entry.at)}
-                      {hasBatch ? ` · 批次内第 ${entry.batchCount} 步` : ""}
+                      {ago(entry.at, isZh)}
+                      {hasBatch ? L(` · step ${entry.batchCount} in batch`, ` · 批次内第 ${entry.batchCount} 步`) : ""}
                     </Text>
                   </View>
                   {hasBatch && entry.batchId ? (
-                    <MiniChip theme={theme} label="整批撤销" accent onPress={() => onRevertBatch(entry.batchId!)} />
+                    <MiniChip theme={theme} label={L("Undo batch", "整批撤销")} accent onPress={() => onRevertBatch(entry.batchId!)} />
                   ) : null}
-                  <MiniChip theme={theme} label="撤销" onPress={() => onRevertLog(entry.id)} />
+                  <MiniChip theme={theme} label={L("Undo", "撤销")} onPress={() => onRevertLog(entry.id)} />
                 </View>
               );
             })
@@ -346,25 +350,32 @@ export function InboxDrawer({
           <View style={{ gap: 10 }}>
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 10, borderRadius: 10, backgroundColor: c.surface0, borderWidth: 1, borderColor: c.border }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>Sidecar 巡检报告</Text>
+                <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{L("Sidecar Patrol Reports", "Sidecar 巡检报告")}</Text>
                 <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                  {sidecarImplemented ? "定时或按活动防抖巡检项目遗漏项" : "等待 Sidecar 巡检引擎接入"}
+                  {sidecarImplemented
+                    ? L("Patrols project gaps on a schedule or after activity", "定时或按活动防抖巡检项目遗漏项")
+                    : L("Waiting for Sidecar patrol engine", "等待 Sidecar 巡检引擎接入")}
                 </Text>
               </View>
-              <MiniChip theme={theme} label={sidecarBusy ? "巡检中…" : "立即巡检"} accent onPress={onRunSidecar} />
+              <MiniChip theme={theme} label={sidecarBusy ? L("Running…", "巡检中…") : L("Run now", "立即巡检")} accent onPress={onRunSidecar} />
             </View>
             {reports.length === 0 ? (
               <Text style={{ color: c.foregroundMuted, fontSize: 12, textAlign: "center", paddingVertical: 18 }}>
-                暂无巡检报告记录
+                {L("No patrol reports yet", "暂无巡检报告记录")}
               </Text>
             ) : (
               reports.map((rep) => (
                 <View key={rep.id} style={{ padding: 10, borderRadius: 10, borderWidth: 1, borderColor: rep.status === "failed" ? withAlpha(c.statusDanger, 0.5) : c.border, backgroundColor: c.surface0, gap: 5 }}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                     <Text style={{ color: rep.status === "failed" ? c.statusDanger : c.foreground, fontSize: 12.5, fontWeight: "600" }}>
-                      {rep.status === "failed" ? "巡检失败" : `巡检 ${rep.inspectedAgents} agent · 发现 ${rep.findings.length} 项`}
+                      {rep.status === "failed"
+                        ? L("Patrol failed", "巡检失败")
+                        : L(
+                            `Inspected ${rep.inspectedAgents} ${rep.inspectedAgents === 1 ? "agent" : "agents"} · ${rep.findings.length} ${rep.findings.length === 1 ? "finding" : "findings"}`,
+                            `巡检 ${rep.inspectedAgents} agent · 发现 ${rep.findings.length} 项`,
+                          )}
                     </Text>
-                    <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(rep.startedAt)}</Text>
+                    <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(rep.startedAt, isZh)}</Text>
                   </View>
                   <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{rep.summary}</Text>
                 </View>
@@ -378,7 +389,7 @@ export function InboxDrawer({
 
   if (compact) {
     return (
-      <Modal title="Inbox 与历史" open={open} onOpenChange={(o) => !o && onClose()}>
+      <Modal title={L("Inbox & History", "Inbox 与历史")} open={open} onOpenChange={(o) => !o && onClose()}>
         <Modal.Content scrollable={false} contentContainerStyle={{ padding: 14, flex: 1 }}>
           {content}
         </Modal.Content>
@@ -410,9 +421,9 @@ export function InboxDrawer({
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon name="Inbox" size={14} color={c.accent} />
-          <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>Inbox 与动态</Text>
+          <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>{L("Inbox & Activity", "Inbox 与动态")}</Text>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="关闭 Inbox" onPress={onClose} style={webCursor("pointer")}>
+        <Pressable accessibilityRole="button" accessibilityLabel={L("Close Inbox", "关闭 Inbox")} onPress={onClose} style={webCursor("pointer")}>
           <Icon name="X" size={14} color={c.foregroundMuted} />
         </Pressable>
       </View>

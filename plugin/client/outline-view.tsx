@@ -7,22 +7,14 @@ import type { AgentView, Board, Card, Snapshot, WorkspaceStatus } from "../share
 import type { MasterStatus } from "../shared/orchestration";
 import { Dot } from "./agent-card";
 import { ago, attentionText, modelLabel } from "./format";
-import { agentTone, BUCKET_LABEL, buildTrees, workspaceTone, type CanvasLayout, type Rect, type RegionLayout } from "./layout";
+import { bucketLabel, cardKindMeta, useLang } from "./i18n";
+import { agentTone, buildTrees, workspaceTone, type CanvasLayout, type Rect, type RegionLayout } from "./layout";
 import { ModelIcon } from "./model-icon";
 import { NoteMarkdown } from "./note-markdown";
-import { CARD_KIND_META, cardSwatch, withAlpha } from "./theme-tokens";
+import { cardSwatch, withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
 
 type StatusFilter = "all" | WorkspaceStatus | "archived";
-
-const FILTERS: readonly { id: StatusFilter; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "needs_input", label: "需介入" },
-  { id: "running", label: "运行中" },
-  { id: "attention", label: "待查看" },
-  { id: "done", label: "已完成" },
-  { id: "archived", label: "已归档" },
-];
 
 export function OutlineView({
   theme,
@@ -62,9 +54,19 @@ export function OutlineView({
   onToggleArchivedSessions?(workspaceId: string): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<StatusFilter>("all");
   const q = query.trim().toLowerCase();
+
+  const filters: readonly { id: StatusFilter; label: string }[] = [
+    { id: "all", label: L("All", "全部") },
+    { id: "needs_input", label: L("Needs input", "需介入") },
+    { id: "running", label: L("Running", "运行中") },
+    { id: "attention", label: L("Needs review", "待查看") },
+    { id: "done", label: L("Done", "已完成") },
+    { id: "archived", label: L("Archived", "已归档") },
+  ];
 
   const cardsByWs = useMemo(() => {
     const map = new Map<string, Card[]>();
@@ -114,7 +116,7 @@ export function OutlineView({
     const items: React.ReactNode[] = [];
     const walk = (agent: AgentView, depth: number) => {
       const tone = agentTone(agent);
-      const attn = attentionText(agent);
+      const attn = attentionText(agent, isZh);
       items.push(
         <Pressable
           key={agent.id}
@@ -140,7 +142,7 @@ export function OutlineView({
           {depth > 0 ? <Text style={{ color: c.border, fontSize: 12 }}>├</Text> : null}
           <Dot theme={theme} tone={tone} size={7} />
           <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: depth === 0 ? "500" : "400", flex: 1 }}>
-            {agent.title ?? "未命名 agent"}
+            {agent.title ?? L("Untitled agent", "未命名 agent")}
           </Text>
           {attn ? (
             <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 11, fontWeight: "600" }}>{attn}</Text>
@@ -153,7 +155,7 @@ export function OutlineView({
               </Text>
             </View>
           ) : null}
-          <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(agent.updatedAt)}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(agent.updatedAt, isZh)}</Text>
         </Pressable>,
       );
       for (const child of children.get(agent.id) ?? []) walk(child, depth + 1);
@@ -193,7 +195,7 @@ export function OutlineView({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="过滤工作区、agent 或卡片…"
+            placeholder={L("Filter workspaces, agents, or cards…", "过滤工作区、agent 或卡片…")}
             placeholderTextColor={c.foregroundMuted}
             style={{ flex: 1, color: c.foreground, fontSize: 13.5, paddingVertical: 9 }}
           />
@@ -205,7 +207,7 @@ export function OutlineView({
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {FILTERS.map((f) => {
+          {filters.map((f) => {
             const on = filter === f.id;
             return (
               <Pressable
@@ -248,10 +250,15 @@ export function OutlineView({
           <Icon name="Compass" size={15} color={c.accent} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>
-              控制区 · Master {master ? `(${master.level})` : ""}
+              {L("Control Zone", "控制区")} · Master {master ? `(${master.level})` : ""}
             </Text>
             <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-              {master?.agentId ? "Master 已就绪" : "尚未启动 Master"} · Sidecar {sidecar?.implemented ? (sidecar.enabled ? "已启用" : "已关闭") : "接口就绪"}
+              {master?.agentId ? L("Master ready", "Master 已就绪") : L("Master not started", "尚未启动 Master")} · Sidecar{" "}
+              {sidecar?.implemented
+                ? sidecar.enabled
+                  ? L("Enabled", "已启用")
+                  : L("Disabled", "已关闭")
+                : L("API ready", "接口就绪")}
             </Text>
           </View>
         </View>
@@ -264,7 +271,9 @@ export function OutlineView({
               webCursor("pointer"),
             ]}
           >
-            <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>{master?.agentId ? "打开 Master" : "启动 Master"}</Text>
+            <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>
+              {master?.agentId ? L("Open Master", "打开 Master") : L("Start Master", "启动 Master")}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -274,7 +283,7 @@ export function OutlineView({
               webCursor("pointer"),
             ]}
           >
-            <Text style={{ color: c.foreground, fontSize: 12 }}>派发任务</Text>
+            <Text style={{ color: c.foreground, fontSize: 12 }}>{L("Dispatch task", "派发任务")}</Text>
           </Pressable>
         </View>
       </View>
@@ -282,7 +291,7 @@ export function OutlineView({
       {/* Workspace list */}
       {regions.length === 0 ? (
         <View style={{ padding: 28, alignItems: "center", borderRadius: 14, borderWidth: 1, borderStyle: "dashed", borderColor: c.border }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>没有匹配的工作区</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>{L("No matching workspaces", "没有匹配的工作区")}</Text>
         </View>
       ) : (
         regions.map((region) => {
@@ -316,7 +325,9 @@ export function OutlineView({
                 <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>
                   {ws.name}
                 </Text>
-                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{ws.archived ? "已归档" : BUCKET_LABEL[ws.status]}</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
+                  {ws.archived ? L("Archived", "已归档") : bucketLabel(ws.status, isZh)}
+                </Text>
                 {!ws.archived && region.archivedCount > 0 && onToggleArchivedSessions ? (
                   <Pressable
                     accessibilityRole="button"
@@ -332,7 +343,9 @@ export function OutlineView({
                     ]}
                   >
                     <Text style={{ color: region.showingArchived ? c.accent : c.foregroundMuted, fontSize: 11 }}>
-                      {region.showingArchived ? `收起 ${region.archivedCount} 归档` : `+${region.hiddenArchived} 归档`}
+                      {region.showingArchived
+                        ? L(`Hide ${region.archivedCount} archived`, `收起 ${region.archivedCount} 归档`)
+                        : L(`+${region.hiddenArchived} archived`, `+${region.hiddenArchived} 归档`)}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -342,10 +355,10 @@ export function OutlineView({
                   </Text>
                 ) : null}
                 <Pressable accessibilityRole="button" onPress={() => onLocateRect(region.rect)} style={[{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, backgroundColor: c.surface2 }, webCursor("pointer")]}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>定位</Text>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{L("Locate", "定位")}</Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" onPress={() => onOpenWorkspace(ws.id)} style={[{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, backgroundColor: withAlpha(c.accent, 0.14) }, webCursor("pointer")]}>
-                  <Text style={{ color: c.accent, fontSize: 11, fontWeight: "600" }}>打开 ↗</Text>
+                  <Text style={{ color: c.accent, fontSize: 11, fontWeight: "600" }}>{L("Open ↗", "打开 ↗")}</Text>
                 </Pressable>
               </View>
 
@@ -366,9 +379,11 @@ export function OutlineView({
       {/* Free cards */}
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>自由卡片 ({freeCards.length})</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+            {L(`Free cards (${freeCards.length})`, `自由卡片 (${freeCards.length})`)}
+          </Text>
           <Pressable accessibilityRole="button" onPress={() => onQuickAddCard(null)} style={webCursor("pointer")}>
-            <Text style={{ color: c.accent, fontSize: 12 }}>+ 添加自由卡片</Text>
+            <Text style={{ color: c.accent, fontSize: 12 }}>{L("+ Add free card", "+ 添加自由卡片")}</Text>
           </Pressable>
         </View>
         {freeCards.map((card) => (
@@ -391,8 +406,9 @@ function OutlineCardRow({
   onEditCard(id: string): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const sw = cardSwatch(theme, card.color, card.kind);
-  const meta = CARD_KIND_META[card.kind] ?? CARD_KIND_META.note;
+  const meta = cardKindMeta(card.kind, isZh) ?? cardKindMeta("note", isZh);
 
   if (card.kind === "note") {
     return (
@@ -426,7 +442,7 @@ function OutlineCardRow({
         {card.text.trim() ? (
           <NoteMarkdown theme={theme} text={card.text} accentColor={sw.strip} compact />
         ) : (
-          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>（空便签）</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{L("(Empty note)", "（空便签）")}</Text>
         )}
       </Pressable>
     );
@@ -487,7 +503,7 @@ function OutlineCardRow({
         }}
       >
         {card.title ? `${card.title} · ` : ""}
-        {card.text || card.filePath || card.url || "（空卡片）"}
+        {card.text || card.filePath || card.url || L("(Empty card)", "（空卡片）")}
       </Text>
       <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
     </Pressable>
@@ -520,6 +536,7 @@ export function CompactFocusView({
   onDispatch(): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const ws = region.workspace;
   const tone = ws.archived ? "archived" : workspaceTone(ws.status);
   const { roots, children } = useMemo(() => buildTrees(region.nodes.map((n) => n.agent)), [region.nodes]);
@@ -527,7 +544,7 @@ export function CompactFocusView({
   const renderBranch = (agent: AgentView, depth: number): React.ReactNode => {
     const kids = children.get(agent.id) ?? [];
     const t = agentTone(agent);
-    const attn = attentionText(agent);
+    const attn = attentionText(agent, isZh);
     return (
       <View key={agent.id} style={{ gap: 6 }}>
         <Pressable
@@ -544,13 +561,15 @@ export function CompactFocusView({
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
             <Dot theme={theme} tone={t} />
-            <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", flex: 1 }}>{agent.title ?? "未命名 agent"}</Text>
+            <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600", flex: 1 }}>
+              {agent.title ?? L("Untitled agent", "未命名 agent")}
+            </Text>
             {attn ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "600" }}>{attn}</Text> : null}
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
             <ModelIcon model={agent.model} provider={agent.provider} size={12} color={c.foregroundMuted} />
             <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11.5, flex: 1 }}>
-              {modelLabel(agent)} · {ago(agent.updatedAt)}
+              {modelLabel(agent)} · {ago(agent.updatedAt, isZh)}
             </Text>
           </View>
         </Pressable>
@@ -568,13 +587,13 @@ export function CompactFocusView({
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: c.border, backgroundColor: c.surface1 }}>
         <Pressable accessibilityRole="button" onPress={onBack} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
           <Icon name="ChevronLeft" size={15} color={c.accent} />
-          <Text style={{ color: c.accent, fontSize: 13.5, fontWeight: "600" }}>画布</Text>
+          <Text style={{ color: c.accent, fontSize: 13.5, fontWeight: "600" }}>{L("Canvas", "画布")}</Text>
         </Pressable>
         <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 14.5, fontWeight: "600", flex: 1 }}>
           {ws.name}
         </Text>
         <Pressable accessibilityRole="button" onPress={() => onOpenWorkspace(ws.id)} style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7, backgroundColor: withAlpha(c.accent, 0.14) }}>
-          <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>打开 ↗</Text>
+          <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("Open ↗", "打开 ↗")}</Text>
         </Pressable>
       </View>
 
@@ -582,31 +601,35 @@ export function CompactFocusView({
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Dot theme={theme} tone={tone} />
           <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
-            {BUCKET_LABEL[ws.status]} · {ws.kind}
+            {bucketLabel(ws.status, isZh)} · {ws.kind}
             {ws.diffStat ? ` · +${ws.diffStat.additions} −${ws.diffStat.deletions}` : ""}
-            {ws.lastActivityAt ? ` · ${ago(ws.lastActivityAt)}` : ""}
+            {ws.lastActivityAt ? ` · ${ago(ws.lastActivityAt, isZh)}` : ""}
           </Text>
         </View>
 
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>AGENT 树 ({region.agentCount})</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+              {L(`AGENT TREE (${region.agentCount})`, `AGENT 树 (${region.agentCount})`)}
+            </Text>
             <Pressable accessibilityRole="button" onPress={onDispatch}>
-              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>+ 派发任务</Text>
+              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("+ Dispatch task", "+ 派发任务")}</Text>
             </Pressable>
           </View>
           {roots.length ? (
             roots.map((r) => renderBranch(r, 0))
           ) : (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>这个工作区还没有 agent。</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>{L("No agents in this workspace yet.", "这个工作区还没有 agent。")}</Text>
           )}
         </View>
 
         <View style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>卡片与待办 ({cards.length})</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+              {L(`Cards & Todos (${cards.length})`, `卡片与待办 (${cards.length})`)}
+            </Text>
             <Pressable accessibilityRole="button" onPress={onAddTodo}>
-              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>+ 添加卡片</Text>
+              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("+ Add card", "+ 添加卡片")}</Text>
             </Pressable>
           </View>
           {cards.length ? (
@@ -614,7 +637,7 @@ export function CompactFocusView({
               <OutlineCardRow key={card.id} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
             ))
           ) : (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>还没有卡片。</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>{L("No cards yet.", "还没有卡片。")}</Text>
           )}
         </View>
       </ScrollView>

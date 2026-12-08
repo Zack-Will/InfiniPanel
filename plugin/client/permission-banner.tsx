@@ -3,6 +3,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PendingPermissionAction, PendingPermissionView } from "../shared/model";
+import { useLang } from "./i18n";
 import { withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
 
@@ -14,11 +15,6 @@ export interface PermissionRespondHandler {
     selectedActionId?: string;
   }): Promise<void> | void;
 }
-
-const DEFAULT_ACTIONS: readonly PendingPermissionAction[] = [
-  { id: "allow", label: "批准", behavior: "allow", variant: "primary" },
-  { id: "deny", label: "拒绝", behavior: "deny", variant: "danger" },
-];
 
 export function PermissionActionRow({
   theme,
@@ -34,8 +30,13 @@ export function PermissionActionRow({
   onRespond: PermissionRespondHandler;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const [busy, setBusy] = useState(false);
-  const buttons = actions && actions.length > 0 ? actions.slice(0, 3) : DEFAULT_ACTIONS;
+  const defaultActions: readonly PendingPermissionAction[] = [
+    { id: "allow", label: L("Approve", "批准"), behavior: "allow", variant: "primary" },
+    { id: "deny", label: L("Deny", "拒绝"), behavior: "deny", variant: "danger" },
+  ];
+  const buttons = actions && actions.length > 0 ? actions.slice(0, 3) : defaultActions;
 
   const fire = (act: PendingPermissionAction) => {
     if (busy) return;
@@ -107,6 +108,7 @@ export function PermissionBanner({
   permissions: readonly PendingPermissionView[];
   onRespond: PermissionRespondHandler;
 }) {
+  const { L } = useLang();
   if (!permissions.length) return null;
   const c = theme.colors;
   const first = permissions[0];
@@ -128,7 +130,7 @@ export function PermissionBanner({
         <View style={{ flex: 1, gap: 2 }}>
           <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>
             {first.title || first.name}
-            {permissions.length > 1 ? `（共 ${permissions.length} 项待审批）` : ""}
+            {permissions.length > 1 ? L(` (${permissions.length} pending)`, `（共 ${permissions.length} 项待审批）`) : ""}
           </Text>
           {first.description ? (
             <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>

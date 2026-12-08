@@ -1,9 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { PanResponder, Pressable, Text, View } from "react-native";
 import type { Board, LogEntry, Point, Snapshot } from "../shared/model";
 import { Dot, toneColor } from "./agent-card";
+import { useLang } from "./i18n";
 import { workspaceTone, type CanvasLayout, type Rect } from "./layout";
 import { chromeSurface, withAlpha } from "./theme-tokens";
 import type { CanvasToolMode, ViewState, ZoomLevel } from "./viewport";
@@ -11,14 +12,18 @@ import { webCursor, webGlass, webShadow } from "./web";
 
 export type DockItemKind = "workspace" | "note" | "todo" | "link" | "file" | "section";
 
-const DOCK_ITEMS: readonly { kind: DockItemKind; icon: string; label: string }[] = [
-  { kind: "workspace", icon: "FolderPlus", label: "工作区" },
-  { kind: "note", icon: "StickyNote", label: "便签" },
-  { kind: "todo", icon: "CheckSquare", label: "待办" },
-  { kind: "link", icon: "Link2", label: "链接" },
-  { kind: "file", icon: "FileText", label: "文件" },
-  { kind: "section", icon: "Layers", label: "分区" },
-];
+type DockItem = { kind: DockItemKind; icon: string; label: string };
+
+function dockItems(L: <T>(en: T, zh: T) => T): readonly DockItem[] {
+  return [
+    { kind: "workspace", icon: "FolderPlus", label: L("Workspace", "工作区") },
+    { kind: "note", icon: "StickyNote", label: L("Note", "便签") },
+    { kind: "todo", icon: "CheckSquare", label: L("Todo", "待办") },
+    { kind: "link", icon: "Link2", label: L("Link", "链接") },
+    { kind: "file", icon: "FileText", label: L("File", "文件") },
+    { kind: "section", icon: "Layers", label: L("Section", "分区") },
+  ];
+}
 
 const DRAG_SLOP = 6;
 
@@ -100,7 +105,7 @@ function DockButton({
   onDrop,
   onTap,
 }: {
-  item: (typeof DOCK_ITEMS)[number];
+  item: DockItem;
   theme: PluginTheme;
   compact: boolean;
   onGhost(g: { kind: DockItemKind; pageX: number; pageY: number } | null): void;
@@ -108,6 +113,7 @@ function DockButton({
   onTap(kind: DockItemKind): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const moved = useRef(false);
   const cbs = useRef({ kind: item.kind, onGhost, onDrop, onTap });
   cbs.current = { kind: item.kind, onGhost, onDrop, onTap };
@@ -138,7 +144,7 @@ function DockButton({
     <View
       {...responder.panHandlers}
       accessibilityRole="button"
-      accessibilityLabel={`添加${item.label}：拖到画布上，或点击添加到视图中央`}
+      accessibilityLabel={L(`Add ${item.label}: drag onto canvas, or click to add at center`, `添加${item.label}：拖到画布上，或点击添加到视图中央`)}
       style={[
         {
           flexDirection: "row",
@@ -213,7 +219,9 @@ export function FloatingTopBar({
   saving: boolean;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
+  const items = dockItems(L);
   const [ghost, setGhost] = useState<{ kind: DockItemKind; pageX: number; pageY: number } | null>(null);
   const rootOrigin = useRef({ x: 0, y: 0 });
   const rootRef = useRef<View>(null);
@@ -233,7 +241,7 @@ export function FloatingTopBar({
     webShadow("md"),
   ];
 
-  const ghostItem = ghost ? DOCK_ITEMS.find((i) => i.kind === ghost.kind) : null;
+  const ghostItem = ghost ? items.find((i) => i.kind === ghost.kind) : null;
 
   return (
     <View
@@ -257,7 +265,7 @@ export function FloatingTopBar({
       <View style={pillBox}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="切换项目"
+          accessibilityLabel={L("Switch project", "切换项目")}
           onPress={onSwitchProject}
           style={[
             { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 9 },
@@ -289,7 +297,7 @@ export function FloatingTopBar({
                 ]}
               >
                 <Text style={{ color: viewMode === "canvas" ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: viewMode === "canvas" ? "600" : "400" }}>
-                  画布
+                  {L("Canvas", "画布")}
                 </Text>
               </Pressable>
               <Pressable
@@ -306,7 +314,7 @@ export function FloatingTopBar({
                 ]}
               >
                 <Text style={{ color: viewMode === "outline" ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: viewMode === "outline" ? "600" : "400" }}>
-                  大纲
+                  {L("Outline", "大纲")}
                 </Text>
               </Pressable>
             </View>
@@ -340,7 +348,7 @@ export function FloatingTopBar({
             {connectionState === "live" ? (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginLeft: 4, paddingHorizontal: 5 }}>
                 <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: c.statusSuccess }} />
-                <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>实时</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{L("Live", "实时")}</Text>
               </View>
             ) : null}
           </>
@@ -353,7 +361,7 @@ export function FloatingTopBar({
           <View style={{ flexDirection: "row", backgroundColor: withAlpha(c.surface0, 0.8), borderRadius: 9, padding: 2 }}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="抓手平移工具"
+              accessibilityLabel={L("Hand pan tool", "抓手平移工具")}
               onPress={() => onChangeToolMode("pan")}
               style={[
                 { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, backgroundColor: toolMode === "pan" ? c.surface2 : "transparent" },
@@ -364,7 +372,7 @@ export function FloatingTopBar({
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="框选多选工具（也可按住 Shift 拖动）"
+              accessibilityLabel={L("Marquee select tool (or hold Shift and drag)", "框选多选工具（也可按住 Shift 拖动）")}
               onPress={() => onChangeToolMode("select")}
               style={[
                 { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, backgroundColor: toolMode === "select" ? c.surface2 : "transparent" },
@@ -375,7 +383,7 @@ export function FloatingTopBar({
             </Pressable>
           </View>
           <View style={{ width: 1, height: 18, backgroundColor: c.border, marginHorizontal: 2 }} />
-          {DOCK_ITEMS.map((item) => (
+          {items.map((item) => (
             <DockButton
               key={item.kind}
               item={item}
@@ -400,20 +408,20 @@ export function FloatingTopBar({
           </View>
         ) : null}
         {!compact ? <PillButton theme={theme} icon="Search" onPress={onOpenSearch} /> : null}
-        {undoLabel ? <PillButton theme={theme} icon="Undo2" label={compact ? undefined : "撤销"} onPress={onUndo} /> : null}
+        {undoLabel ? <PillButton theme={theme} icon="Undo2" label={compact ? undefined : L("Undo", "撤销")} onPress={onUndo} /> : null}
         {!compact ? (
-          <PillButton theme={theme} icon="Sliders" label="整理" active={organizeOpen} onPress={onToggleOrganize} />
+          <PillButton theme={theme} icon="Sliders" label={L("Organize", "整理")} active={organizeOpen} onPress={onToggleOrganize} />
         ) : null}
         <PillButton
           theme={theme}
           icon="CheckSquare"
-          label={compact ? undefined : "待办"}
+          label={compact ? undefined : L("Todos", "待办")}
           active={todoOpen}
           badge={todoPending}
           badgeTone="accent"
           onPress={onToggleTodo}
         />
-        <PillButton theme={theme} icon="Inbox" label={compact ? undefined : "Inbox"} active={inboxOpen} badge={inboxUnread} onPress={onToggleInbox} />
+        <PillButton theme={theme} icon="Inbox" label={compact ? undefined : L("Inbox", "Inbox")} active={inboxOpen} badge={inboxUnread} onPress={onToggleInbox} />
         {!compact ? <PillButton theme={theme} icon="Settings" onPress={onOpenSettings} /> : null}
       </View>
 
@@ -483,6 +491,7 @@ export function OrganizeMenu({
   onMasterOrganize(): void;
   onRequestReset(): void;
 }) {
+  const { L } = useLang();
   if (!open) return null;
   const c = theme.colors;
   const glass = chromeSurface(theme);
@@ -539,15 +548,44 @@ export function OrganizeMenu({
         webShadow("lg"),
       ]}
     >
-      {row("LayoutDashboard", "自动对齐全部工作区", "取消工作区固定", onTidyUnpinned)}
-      {row(board.collapseDone ? "Eye" : "EyeOff", board.collapseDone ? "展开已完成工作区" : "收起已完成工作区", board.collapseDone ? "已收起" : "展开中", onToggleCollapseDone)}
-      {row("Archive", board.showArchived ? "隐藏归档区内容" : "显示归档区内容", board.showArchived ? "显示中" : "已折叠", onToggleShowArchived)}
-      {row("GitBranch", showWires ? "隐藏派发连线" : "显示派发连线", showWires ? "已显示" : "已隐藏", onToggleWires)}
-      {row("FolderPlus", "导入已有工作区", trayCount ? `${trayCount} 待导入` : "已全部导入", onOpenImport, false, trayCount === 0)}
+      {row("LayoutDashboard", L("Auto-align workspaces", "自动对齐全部工作区"), L("Unpin all", "取消工作区固定"), onTidyUnpinned)}
+      {row(
+        board.collapseDone ? "Eye" : "EyeOff",
+        board.collapseDone ? L("Expand done workspaces", "展开已完成工作区") : L("Collapse done workspaces", "收起已完成工作区"),
+        board.collapseDone ? L("Collapsed", "已收起") : L("Expanded", "展开中"),
+        onToggleCollapseDone,
+      )}
+      {row(
+        "Archive",
+        board.showArchived ? L("Hide archive contents", "隐藏归档区内容") : L("Show archive contents", "显示归档区内容"),
+        board.showArchived ? L("Shown", "显示中") : L("Collapsed", "已折叠"),
+        onToggleShowArchived,
+      )}
+      {row(
+        "GitBranch",
+        showWires ? L("Hide dispatch wires", "隐藏派发连线") : L("Show dispatch wires", "显示派发连线"),
+        showWires ? L("Shown", "已显示") : L("Hidden", "已隐藏"),
+        onToggleWires,
+      )}
+      {row(
+        "FolderPlus",
+        L("Import workspaces", "导入已有工作区"),
+        trayCount ? L(`${trayCount} to import`, `${trayCount} 待导入`) : L("All imported", "已全部导入"),
+        onOpenImport,
+        false,
+        trayCount === 0,
+      )}
       <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
-      {row("Wand2", "让 Master 按主题整理", masterBusy ? "执行中…" : "可撤销", onMasterOrganize, false, masterBusy)}
+      {row(
+        "Wand2",
+        L("Master organize by topic", "让 Master 按主题整理"),
+        masterBusy ? L("Running…", "执行中…") : L("Undoable", "可撤销"),
+        onMasterOrganize,
+        false,
+        masterBusy,
+      )}
       <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
-      {row("RotateCcw", "重置全部布局", "含控制区", onRequestReset, true)}
+      {row("RotateCcw", L("Reset all layouts", "重置全部布局"), L("Incl. control", "含控制区"), onRequestReset, true)}
     </View>
   );
 }
@@ -578,8 +616,9 @@ export function FloatingZoomPill({
   onToggleMinimap(): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
-  const zoomText = zoom === "far" ? "远" : zoom === "near" ? "近" : "中";
+  const zoomText = zoom === "far" ? L("Far", "远") : zoom === "near" ? L("Near", "近") : L("Mid", "中");
   return (
     <View
       style={[
@@ -604,7 +643,7 @@ export function FloatingZoomPill({
       <PillButton theme={theme} icon="Minus" onPress={onZoomOut} />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="重置为 100% 缩放"
+        accessibilityLabel={L("Reset zoom to 100%", "重置为 100% 缩放")}
         onPress={onReset100}
         style={[{ paddingHorizontal: 6, paddingVertical: 4, borderRadius: 7 }, webCursor("pointer")]}
       >
@@ -614,7 +653,7 @@ export function FloatingZoomPill({
       </Pressable>
       <PillButton theme={theme} icon="Plus" onPress={onZoomIn} />
       <View style={{ width: 1, height: 16, backgroundColor: c.border, marginHorizontal: 2 }} />
-      <PillButton theme={theme} icon="Maximize2" label={compact ? undefined : "适应"} onPress={onFit} />
+      <PillButton theme={theme} icon="Maximize2" label={compact ? undefined : L("Fit", "适应")} onPress={onFit} />
       {!compact ? (
         <>
           <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: c.surface0 }}>
@@ -643,6 +682,7 @@ export function Minimap({
   onJumpToWorld(p: Point): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
   const MAP_W = 196;
   const MAP_H = 128;
@@ -673,7 +713,7 @@ export function Minimap({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="缩略图导航：点击跳转画布位置"
+      accessibilityLabel={L("Minimap navigation: click to jump to canvas position", "缩略图导航：点击跳转画布位置")}
       onPress={(e) => {
         const lx = e.nativeEvent.locationX;
         const ly = e.nativeEvent.locationY;
@@ -773,6 +813,7 @@ export function AgentChangeToast({
   onOpenLog(): void;
   onDismiss(logId: string): void;
 }) {
+  const { L } = useLang();
   if (!entry) return null;
   const c = theme.colors;
   const glass = chromeSurface(theme);
@@ -809,19 +850,21 @@ export function AgentChangeToast({
       >
         <Icon name="Sparkles" size={14} color={c.accent} />
         <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, flexShrink: 1 }}>
-          {isBatch ? `${actorName} 批量修改 ${entry.batchCount} 处 · ${entry.label}` : `${actorName}：${entry.label}`}
+          {isBatch
+            ? L(`${actorName} made ${entry.batchCount} edits · ${entry.label}`, `${actorName} 批量修改 ${entry.batchCount} 处 · ${entry.label}`)
+            : L(`${actorName}: ${entry.label}`, `${actorName}：${entry.label}`)}
         </Text>
         <Pressable
           accessibilityRole="button"
           onPress={() => (isBatch && entry.batchId ? onRevertBatch(entry.batchId) : onRevert(entry.id))}
           style={webCursor("pointer")}
         >
-          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>{isBatch ? "整批撤销" : "撤销"}</Text>
+          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>{isBatch ? L("Undo batch", "整批撤销") : L("Undo", "撤销")}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={onOpenLog} style={webCursor("pointer")}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>历史</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{L("History", "历史")}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="关闭提示" onPress={() => onDismiss(entry.id)} style={webCursor("pointer")}>
+        <Pressable accessibilityRole="button" accessibilityLabel={L("Dismiss notice", "关闭提示")} onPress={() => onDismiss(entry.id)} style={webCursor("pointer")}>
           <Icon name="X" size={13} color={c.foregroundMuted} />
         </Pressable>
       </View>
@@ -847,6 +890,7 @@ export function CompactBottomBar({
   onOpenSettings(): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const tab = (icon: string, label: string, active: boolean, onPress: () => void) => (
     <Pressable
       key={label}
@@ -868,11 +912,11 @@ export function CompactBottomBar({
         paddingHorizontal: 8,
       }}
     >
-      {tab("LayoutDashboard", "画布", viewMode === "canvas", () => onChangeViewMode("canvas"))}
-      {tab("ListTree", "大纲", viewMode === "outline", () => onChangeViewMode("outline"))}
-      {tab("Plus", "新建", false, onOpenAddSheet)}
-      {tab("Sliders", "整理", false, onOpenOrganizeSheet)}
-      {tab("Settings", "设置", false, onOpenSettings)}
+      {tab("LayoutDashboard", L("Canvas", "画布"), viewMode === "canvas", () => onChangeViewMode("canvas"))}
+      {tab("ListTree", L("Outline", "大纲"), viewMode === "outline", () => onChangeViewMode("outline"))}
+      {tab("Plus", L("New", "新建"), false, onOpenAddSheet)}
+      {tab("Sliders", L("Organize", "整理"), false, onOpenOrganizeSheet)}
+      {tab("Settings", L("Settings", "设置"), false, onOpenSettings)}
     </View>
   );
 }
@@ -897,6 +941,8 @@ export function QuickSearchModal({
   onOpenAgent(agentId: string): void;
 }) {
   const c = theme.colors;
+  const { isZh } = useLang();
+  const L = useCallback(<T,>(en: T, zh: T): T => (isZh ? zh : en), [isZh]);
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
 
@@ -906,10 +952,13 @@ export function QuickSearchModal({
       if (!q || r.workspace.name.toLowerCase().includes(q)) {
         out.push({
           id: `r:${r.workspace.id}`,
-          kind: "工作区",
+          kind: L("Workspace", "工作区"),
           icon: "Folder",
           title: r.workspace.name,
-          subtitle: `${r.agentCount} agent · ${r.cardCount} 卡片`,
+          subtitle: L(
+            `${r.agentCount} agent${r.agentCount === 1 ? "" : "s"} · ${r.cardCount} card${r.cardCount === 1 ? "" : "s"}`,
+            `${r.agentCount} agent · ${r.cardCount} 卡片`,
+          ),
           run: () => onFocusRect(r.rect),
         });
       }
@@ -921,7 +970,7 @@ export function QuickSearchModal({
             kind: n.depth === 0 ? "Main" : "Sub",
             icon: "Bot",
             title,
-            subtitle: `位于「${r.workspace.name}」`,
+            subtitle: L(`In "${r.workspace.name}"`, `位于「${r.workspace.name}」`),
             run: () => onOpenAgent(n.agent.id),
           });
         }
@@ -930,21 +979,22 @@ export function QuickSearchModal({
     for (const cl of layout.cards) {
       const hay = `${cl.card.title ?? ""} ${cl.card.text} ${cl.card.filePath ?? ""} ${cl.card.url ?? ""}`.toLowerCase();
       if (!q || hay.includes(q)) {
+        const wsName = snapshot.workspaces.find((w) => w.id === cl.card.workspaceId)?.name;
         out.push({
           id: `c:${cl.card.id}`,
           kind: cl.card.kind,
           icon: cl.card.kind === "todo" ? "CheckSquare" : cl.card.kind === "link" ? "Link2" : cl.card.kind === "file" ? "FileText" : "StickyNote",
-          title: cl.card.title || cl.card.text || cl.card.filePath || cl.card.url || "卡片",
-          subtitle: cl.card.workspaceId ? `归属「${snapshot.workspaces.find((w) => w.id === cl.card.workspaceId)?.name ?? "工作区"}」` : "自由卡片",
+          title: cl.card.title || cl.card.text || cl.card.filePath || cl.card.url || L("Card", "卡片"),
+          subtitle: cl.card.workspaceId ? L(`In "${wsName ?? "Workspace"}"`, `归属「${wsName ?? "工作区"}」`) : L("Free card", "自由卡片"),
           run: () => onFocusRect(cl.rect, cl.card.id),
         });
       }
     }
     return out.slice(0, 30);
-  }, [layout, snapshot, q, onFocusRect, onOpenAgent]);
+  }, [layout, snapshot, q, onFocusRect, onOpenAgent, L]);
 
   return (
-    <Modal title="在画布中定位" open={open} onOpenChange={(o) => !o && onClose()}>
+    <Modal title={L("Find on canvas", "在画布中定位")} open={open} onOpenChange={(o) => !o && onClose()}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 16, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 10, backgroundColor: c.surface0 }}>
           <Icon name="Search" size={14} color={c.foregroundMuted} />
@@ -952,7 +1002,7 @@ export function QuickSearchModal({
             autoFocus
             value={query}
             onChangeText={setQuery}
-            placeholder="搜索工作区、agent 或卡片…"
+            placeholder={L("Search workspaces, agents, or cards…", "搜索工作区、agent 或卡片…")}
             placeholderTextColor={c.foregroundMuted}
             style={{ flex: 1, color: c.foreground, fontSize: 13.5, paddingVertical: 8 }}
           />
@@ -964,7 +1014,9 @@ export function QuickSearchModal({
         </View>
         <ScrollView style={{ maxHeight: 320 }}>
           {matches.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, padding: 16, textAlign: "center" }}>没有找到匹配项</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12.5, padding: 16, textAlign: "center" }}>
+              {L("No matches found", "没有找到匹配项")}
+            </Text>
           ) : (
             matches.map((m) => (
               <Pressable

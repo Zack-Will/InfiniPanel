@@ -28,8 +28,47 @@ import {
   type SidecarTrigger,
   type UnmanagedAgentPolicy,
 } from "../shared/orchestration";
+import { useLang } from "./i18n";
 import { withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
+
+function localizedLevelMeta(lv: Level, isZh: boolean): { label: string; short: string; summary: string; danger?: boolean } {
+  const zh = LEVEL_META[lv];
+  if (isZh) return zh;
+  switch (lv) {
+    case "L0":
+      return {
+        label: "L0 · Read-only",
+        short: "Read-only",
+        summary: "Read canvas, workspaces, agents, and conversation summaries",
+      };
+    case "L1":
+      return {
+        label: "L1 · Canvas Edit",
+        short: "Canvas Edit",
+        summary: "Create/edit note, todo, and link cards; collapse, expand, or pin unpinned workspaces",
+      };
+    case "L2":
+      return {
+        label: "L2 · Orchestrate",
+        short: "Orchestrate",
+        summary: "Create workspaces, dispatch Main tasks, and message project agents (recommended default)",
+      };
+    case "L3":
+      return {
+        label: "L3 · Manage",
+        short: "Manage",
+        summary: "Move/unpin user-pinned elements, delete user cards, and archive agents",
+      };
+    case "L4":
+      return {
+        label: "L4 · Auto-approve",
+        short: "Approve",
+        summary: "Reserved high-risk level: allow Master to approve low-risk permission requests",
+        danger: true,
+      };
+  }
+}
 
 function PermissionMatrix({
   theme,
@@ -43,11 +82,13 @@ function PermissionMatrix({
   onSelect(level: Level): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
+  const currentMeta = localizedLevelMeta(level, isZh);
   return (
     <View style={{ gap: 10 }}>
       <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
         {LEVELS.map((lv) => {
-          const meta = LEVEL_META[lv];
+          const meta = localizedLevelMeta(lv, isZh);
           const included = levelAtLeast(level, lv);
           const current = level === lv;
           const tint = meta.danger ? c.statusDanger : c.accent;
@@ -82,10 +123,12 @@ function PermissionMatrix({
         })}
       </View>
       <View style={{ padding: 10, borderRadius: 10, backgroundColor: c.surface0, borderWidth: 1, borderColor: overridden ? withAlpha(c.statusWarning, 0.55) : c.border, gap: 4 }}>
-        <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{LEVEL_META[level].label}</Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{LEVEL_META[level].summary}</Text>
+        <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>{currentMeta.label}</Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{currentMeta.summary}</Text>
         {overridden ? (
-          <Text style={{ color: c.statusWarning, fontSize: 11.5, fontWeight: "500" }}>当前项目已覆盖全局默认值</Text>
+          <Text style={{ color: c.statusWarning, fontSize: 11.5, fontWeight: "500" }}>
+            {L("Overridden for this project", "当前项目已覆盖全局默认值")}
+          </Text>
         ) : null}
       </View>
     </View>
@@ -96,6 +139,7 @@ function PermissionMatrix({
 
 export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const c = theme.colors;
+  const { L } = useLang();
   const toast = useToast();
   const state = useSettings(orchestrationSettings);
   const [promptDraft, setPromptDraft] = useState("");
@@ -115,14 +159,18 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
   if (state.status === "error" || state.status === "invalid") {
     return (
       <View style={{ flex: 1, backgroundColor: c.surface0, padding: 24, gap: 12 }}>
-        <Text style={{ color: c.statusDanger, fontSize: 14, fontWeight: "600" }}>编排设置文件无效：{state.error}</Text>
-        <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>出于安全考虑，Master 当前已自动降级为只读（L0）。</Text>
+        <Text style={{ color: c.statusDanger, fontSize: 14, fontWeight: "600" }}>
+          {L(`Invalid orchestration settings file: ${state.error}`, `编排设置文件无效：${state.error}`)}
+        </Text>
+        <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>
+          {L("For safety, Master has automatically fallen back to read-only (L0).", "出于安全考虑，Master 当前已自动降级为只读（L0）。")}
+        </Text>
         <Pressable
           accessibilityRole="button"
           onPress={() => void state.reset()}
           style={[{ alignSelf: "flex-start", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 9, backgroundColor: c.accent }, webCursor("pointer")]}
         >
-          <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600" }}>重置为默认设置</Text>
+          <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600" }}>{L("Reset to defaults", "重置为默认设置")}</Text>
         </Pressable>
       </View>
     );
@@ -142,88 +190,104 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
       style={{ flex: 1, backgroundColor: c.surface0 }}
       contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 18, maxWidth: 820 }}
     >
-      <SettingsSection title="Master 全局权限" info={<Text style={{ color: c.foregroundMuted, fontSize: 12 }}>每个项目也可在画布控制区的齿轮中单独覆盖</Text>}>
+      <SettingsSection
+        title={L("Global Master Permissions", "Master 全局权限")}
+        info={
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+            {L("Each project can also override this via the gear icon in the canvas Control Zone", "每个项目也可在画布控制区的齿轮中单独覆盖")}
+          </Text>
+        }
+      >
         <SettingsCard>
           <View style={{ padding: 14, gap: 10 }}>
             <PermissionMatrix
               theme={theme}
               level={values.masterLevel}
-              onSelect={(masterLevel) => void commit({ ...values, masterLevel }, `Master 全局权限已设为 ${masterLevel}`)}
+              onSelect={(masterLevel) =>
+                void commit({ ...values, masterLevel }, L(`Global Master permission set to ${masterLevel}`, `Master 全局权限已设为 ${masterLevel}`))
+              }
             />
           </View>
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="角色协作策略">
+      <SettingsSection title={L("Role Collaboration Policies", "角色协作策略")}>
         <SettingsCard>
           <SettingsSelect
-            label="Sub 层级上限"
-            hint="控制 Main 递归派发 Sub 的最大深度"
+            label={L("Max Subagent Depth", "Sub 层级上限")}
+            hint={L("Maximum depth for Main agents recursively dispatching Subagents", "控制 Main 递归派发 Sub 的最大深度")}
             value={String(values.roles.subagentMaxDepth)}
             options={[
-              { label: "1 层", value: "1" },
-              { label: "2 层（推荐）", value: "2" },
-              { label: "3 层", value: "3" },
-              { label: "4 层", value: "4" },
+              { label: L("1 level", "1 层"), value: "1" },
+              { label: L("2 levels (recommended)", "2 层（推荐）"), value: "2" },
+              { label: L("3 levels", "3 层"), value: "3" },
+              { label: L("4 levels", "4 层"), value: "4" },
             ]}
             onValueChange={(v) => void commit({ ...values, roles: { ...values.roles, subagentMaxDepth: Number(v) } })}
           />
           <SettingsSelect<UnmanagedAgentPolicy>
-            label="未经派发的 agent"
-            hint="用户在 Paseo 原生界面手动开启的 agent 归类策略"
+            label={L("Unmanaged Agents", "未经派发的 agent")}
+            hint={L("How to classify agents started manually in Paseo's native UI", "用户在 Paseo 原生界面手动开启的 agent 归类策略")}
             value={values.roles.unmanagedAgentPolicy}
             options={[
-              { label: "自动当 Main 并标记「手动」", value: "auto_main_manual" },
-              { label: "先进入待归类区", value: "inbox_tray" },
+              { label: L('Treat as Main and tag "Manual"', "自动当 Main 并标记「手动」"), value: "auto_main_manual" },
+              { label: L("Send to unsorted tray first", "先进入待归类区"), value: "inbox_tray" },
             ]}
             onValueChange={(unmanagedAgentPolicy) => void commit({ ...values, roles: { ...values.roles, unmanagedAgentPolicy } })}
           />
           <SettingsSwitch
-            label="允许 Main 读写所属工作区卡片"
-            hint="L0 基础上额外开放工作区内卡片编辑"
+            label={L("Allow Main to edit workspace cards", "允许 Main 读写所属工作区卡片")}
+            hint={L("Grants card editing within its workspace on top of L0", "L0 基础上额外开放工作区内卡片编辑")}
             value={values.roles.mainCanEditRegionCards}
             onValueChange={(mainCanEditRegionCards) => void commit({ ...values, roles: { ...values.roles, mainCanEditRegionCards } })}
           />
           <SettingsSwitch
-            label="允许 Sub 读写所属工作区卡片"
+            label={L("Allow Sub to edit workspace cards", "允许 Sub 读写所属工作区卡片")}
             value={values.roles.subCanEditRegionCards}
             onValueChange={(subCanEditRegionCards) => void commit({ ...values, roles: { ...values.roles, subCanEditRegionCards } })}
           />
           <SettingsSwitch
-            label="允许 Sidecar 写 Todo 与 Inbox"
+            label={L("Allow Sidecar to write Todos & Inbox", "允许 Sidecar 写 Todo 与 Inbox")}
             value={values.roles.sidecarCanWriteTodoAndInbox}
             onValueChange={(sidecarCanWriteTodoAndInbox) => void commit({ ...values, roles: { ...values.roles, sidecarCanWriteTodoAndInbox } })}
           />
         </SettingsCard>
       </SettingsSection>
 
-      <SettingsSection title="Sidecar 巡检配置" info={<Text style={{ color: c.foregroundMuted, fontSize: 12 }}>配置会立即持久化；后端巡检执行引擎接入后自动生效</Text>}>
+      <SettingsSection
+        title={L("Sidecar Patrol", "Sidecar 巡检配置")}
+        info={
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+            {L("Saved immediately; takes effect automatically when the patrol runner is active", "配置会立即持久化；后端巡检执行引擎接入后自动生效")}
+          </Text>
+        }
+      >
         <SettingsCard>
           <SettingsSwitch
-            label="启用 Sidecar 巡检"
-            hint="定期检查各工作区遗漏的待办与未闭环事项"
+            label={L("Enable Sidecar patrol", "启用 Sidecar 巡检")}
+            hint={L("Periodically check workspaces for missed todos and open items", "定期检查各工作区遗漏的待办与未闭环事项")}
             value={values.sidecar.enabled}
             onValueChange={(enabled) => void commit({ ...values, sidecar: { ...values.sidecar, enabled } })}
           />
           <SettingsSelect<SidecarTrigger>
-            label="触发方式"
+            label={L("Trigger", "触发方式")}
             value={values.sidecar.trigger}
             options={[
-              { label: "有活动时（防抖）", value: "activity_debounce" },
-              { label: "固定间隔", value: "interval" },
-              { label: "仅手动触发", value: "manual" },
+              { label: L("On activity (debounced)", "有活动时（防抖）"), value: "activity_debounce" },
+              { label: L("Fixed interval", "固定间隔"), value: "interval" },
+              { label: L("Manual only", "仅手动触发"), value: "manual" },
             ]}
             onValueChange={(trigger) => void commit({ ...values, sidecar: { ...values.sidecar, trigger } })}
           />
           <SettingsSelect
-            label={values.sidecar.trigger === "interval" ? "固定间隔" : "防抖时长"}
+            label={values.sidecar.trigger === "interval" ? L("Interval", "固定间隔") : L("Debounce delay", "防抖时长")}
             value={String(values.sidecar.trigger === "interval" ? values.sidecar.intervalMinutes : values.sidecar.debounceMinutes)}
             options={[
-              { label: "5 分钟", value: "5" },
-              { label: "10 分钟", value: "10" },
-              { label: "15 分钟", value: "15" },
-              { label: "30 分钟", value: "30" },
-              { label: "60 分钟", value: "60" },
+              { label: L("5 min", "5 分钟"), value: "5" },
+              { label: L("10 min", "10 分钟"), value: "10" },
+              { label: L("15 min", "15 分钟"), value: "15" },
+              { label: L("30 min", "30 分钟"), value: "30" },
+              { label: L("60 min", "60 分钟"), value: "60" },
             ]}
             onValueChange={(v) =>
               void commit({
@@ -236,25 +300,25 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
             }
           />
           <SettingsSelect<SidecarLookback>
-            label="回看范围"
+            label={L("Lookback window", "回看范围")}
             value={values.sidecar.lookbackMode}
             options={[
-              { label: "上次巡检之后", value: "since_last" },
-              { label: "最近 N 小时", value: "hours" },
+              { label: L("Since last patrol", "上次巡检之后"), value: "since_last" },
+              { label: L("Last N hours", "最近 N 小时"), value: "hours" },
             ]}
             onValueChange={(lookbackMode) => void commit({ ...values, sidecar: { ...values.sidecar, lookbackMode } })}
           />
           <SettingsSelect<SidecarScope>
-            label="巡检范围"
+            label={L("Patrol scope", "巡检范围")}
             value={values.sidecar.scope}
             options={[
-              { label: "运行中 + 最近完成", value: "active_and_recent" },
-              { label: "全部画布工作区", value: "all" },
-              { label: "指定分区", value: "selected_sections" },
+              { label: L("Running + recently finished", "运行中 + 最近完成"), value: "active_and_recent" },
+              { label: L("All canvas workspaces", "全部画布工作区"), value: "all" },
+              { label: L("Selected sections", "指定分区"), value: "selected_sections" },
             ]}
             onValueChange={(scope) => void commit({ ...values, sidecar: { ...values.sidecar, scope } })}
           />
-          <SettingsRow label="巡检模型" hint="格式为 provider/model">
+          <SettingsRow label={L("Patrol model", "巡检模型")} hint={L("Format: provider/model", "格式为 provider/model")}>
             <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
               <TextInput
                 value={modelDraft}
@@ -262,7 +326,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
                 onBlur={() => {
                   const trimmed = modelDraft.trim();
                   if (trimmed && trimmed !== values.sidecar.model) {
-                    void commit({ ...values, sidecar: { ...values.sidecar, model: trimmed } }, "已更新巡检模型");
+                    void commit({ ...values, sidecar: { ...values.sidecar, model: trimmed } }, L("Patrol model updated", "已更新巡检模型"));
                   }
                 }}
                 style={{
@@ -280,20 +344,20 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
             </View>
           </SettingsRow>
           <SettingsSelect
-            label="单次上限"
-            hint="防止巡检 token 消耗失控"
+            label={L("Per-run limit", "单次上限")}
+            hint={L("Prevents runaway patrol token usage", "防止巡检 token 消耗失控")}
             value={`${values.sidecar.maxAgentsPerRun}x${values.sidecar.maxTurnsPerAgent}`}
             options={[
-              { label: "5 个 agent × 3 轮", value: "5x3" },
-              { label: "10 个 agent × 5 轮（推荐）", value: "10x5" },
-              { label: "20 个 agent × 8 轮", value: "20x8" },
+              { label: L("5 agents × 3 turns", "5 个 agent × 3 轮"), value: "5x3" },
+              { label: L("10 agents × 5 turns (recommended)", "10 个 agent × 5 轮（推荐）"), value: "10x5" },
+              { label: L("20 agents × 8 turns", "20 个 agent × 8 轮"), value: "20x8" },
             ]}
             onValueChange={(v) => {
               const [a, t] = v.split("x").map(Number);
               void commit({ ...values, sidecar: { ...values.sidecar, maxAgentsPerRun: a, maxTurnsPerAgent: t } });
             }}
           />
-          <SettingsRow label="Prompt 模板" hint="支持 {{todos}}、{{timelines}}、{{since}}、{{board}}">
+          <SettingsRow label={L("Prompt template", "Prompt 模板")} hint={L("Supports {{todos}}, {{timelines}}, {{since}}, {{board}}", "支持 {{todos}}、{{timelines}}、{{since}}、{{board}}")}>
             <View style={{ width: "100%", gap: 6 }}>
               <TextInput
                 multiline
@@ -301,7 +365,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
                 onChangeText={setPromptDraft}
                 onBlur={() => {
                   if (promptDraft !== values.sidecar.promptTemplate) {
-                    void commit({ ...values, sidecar: { ...values.sidecar, promptTemplate: promptDraft } }, "已保存巡检模板");
+                    void commit({ ...values, sidecar: { ...values.sidecar, promptTemplate: promptDraft } }, L("Patrol prompt template saved", "已保存巡检模板"));
                   }
                 }}
                 style={{
@@ -319,22 +383,22 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
             </View>
           </SettingsRow>
           <SettingsSwitch
-            label="结果发送到 Inbox"
+            label={L("Send findings to Inbox", "结果发送到 Inbox")}
             value={values.sidecar.outputs.inbox}
             onValueChange={(inbox) => void commit({ ...values, sidecar: { ...values.sidecar, outputs: { ...values.sidecar.outputs, inbox } } })}
           />
           <SettingsSwitch
-            label="自动生成 Todo 卡片"
+            label={L("Auto-create Todo cards", "自动生成 Todo 卡片")}
             value={values.sidecar.outputs.todo}
             onValueChange={(todo) => void commit({ ...values, sidecar: { ...values.sidecar, outputs: { ...values.sidecar.outputs, todo } } })}
           />
           <SettingsSwitch
-            label="同步发送给 Master"
+            label={L("Also notify Master", "同步发送给 Master")}
             value={values.sidecar.outputs.notifyMaster}
             onValueChange={(notifyMaster) => void commit({ ...values, sidecar: { ...values.sidecar, outputs: { ...values.sidecar.outputs, notifyMaster } } })}
           />
           <SettingsSwitch
-            label="推送到 Webhook"
+            label={L("Push to Webhook", "推送到 Webhook")}
             value={values.sidecar.outputs.webhook}
             onValueChange={(webhook) => void commit({ ...values, sidecar: { ...values.sidecar, outputs: { ...values.sidecar.outputs, webhook } } })}
           />
@@ -388,6 +452,7 @@ export function ProjectSettingsModal({
   onChanged?(): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const toast = useToast();
   const state = useSettings(orchestrationSettings);
 
@@ -416,23 +481,23 @@ export function ProjectSettingsModal({
       const { [projectId]: _a, ...restOverrides } = base.projectOverrides ?? {};
       const { [projectId]: _b, ...restLevels } = base.projectMasterLevels ?? {};
       return { ...base, projectOverrides: restOverrides, projectMasterLevels: restLevels };
-    }, "已恢复为全局默认设置");
+    }, L("Restored global defaults", "已恢复为全局默认设置"));
 
   return (
-    <Modal title={`${projectName} · 编排与权限设置`} open={open} onOpenChange={(o) => !o && onClose()}>
+    <Modal title={L(`${projectName} · Orchestration & Permissions`, `${projectName} · 编排与权限设置`)} open={open} onOpenChange={(o) => !o && onClose()}>
       <Modal.Content contentContainerStyle={{ padding: 18, gap: 16 }}>
         {!ready ? (
           state.status === "loading" ? (
             <Loading />
           ) : (
-            <Text style={{ color: c.statusDanger, fontSize: 13 }}>设置读取失败：{state.error}</Text>
+            <Text style={{ color: c.statusDanger, fontSize: 13 }}>{L(`Failed to load settings: ${state.error}`, `设置读取失败：${state.error}`)}</Text>
           )
         ) : (
           <>
             <View style={{ gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Master 权限级别</Text>
-                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>全局默认：{state.values.masterLevel}</Text>
+                <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{L("Master Permission Level", "Master 权限级别")}</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{L(`Global default: ${state.values.masterLevel}`, `全局默认：${state.values.masterLevel}`)}</Text>
               </View>
               <PermissionMatrix
                 theme={theme}
@@ -448,7 +513,7 @@ export function ProjectSettingsModal({
                         [projectId]: { ...(base.projectOverrides?.[projectId] ?? {}), masterLevel: lv },
                       },
                     }),
-                    `本项目 Master 权限已设为 ${lv}`,
+                    L(`Project Master permission set to ${lv}`, `本项目 Master 权限已设为 ${lv}`),
                   )
                 }
               />
@@ -460,7 +525,7 @@ export function ProjectSettingsModal({
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Icon name="Activity" size={14} color={c.accent} />
-                  <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>本项目 Sidecar 巡检</Text>
+                  <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>{L("Project Sidecar Patrol", "本项目 Sidecar 巡检")}</Text>
                 </View>
                 <Pressable
                   accessibilityRole="switch"
@@ -499,9 +564,9 @@ export function ProjectSettingsModal({
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {(
                   [
-                    { key: "inbox", label: "发到 Inbox" },
-                    { key: "todo", label: "生成 Todo" },
-                    { key: "notifyMaster", label: "发给 Master" },
+                    { key: "inbox", label: L("Send to Inbox", "发到 Inbox") },
+                    { key: "todo", label: L("Create Todo", "生成 Todo") },
+                    { key: "notifyMaster", label: L("Notify Master", "发给 Master") },
                   ] as const
                 ).map((out) => {
                   const on = effective.sidecar.outputs[out.key];
@@ -551,24 +616,27 @@ export function ProjectSettingsModal({
                 })}
               </View>
               <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-                更完整的巡检触发策略、Prompt 模板与 Webhook 位于 Paseo 的「设置 → 插件 → InfiniPanel」。
+                {L(
+                  "Full patrol trigger policies, prompt templates, and webhooks are in Paseo Settings → Plugins → InfiniPanel.",
+                  "更完整的巡检触发策略、Prompt 模板与 Webhook 位于 Paseo 的「设置 → 插件 → InfiniPanel」。",
+                )}
               </Text>
             </View>
 
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
               {effective.overriddenFields.length > 0 ? (
                 <Pressable accessibilityRole="button" onPress={clearOverrides} style={webCursor("pointer")}>
-                  <Text style={{ color: c.statusWarning, fontSize: 12.5, fontWeight: "500" }}>恢复全局默认</Text>
+                  <Text style={{ color: c.statusWarning, fontSize: 12.5, fontWeight: "500" }}>{L("Restore global defaults", "恢复全局默认")}</Text>
                 </Pressable>
               ) : (
-                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>当前全部遵循全局默认</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{L("Following all global defaults", "当前全部遵循全局默认")}</Text>
               )}
               <Pressable
                 accessibilityRole="button"
                 onPress={onClose}
                 style={[{ paddingHorizontal: 14, paddingVertical: 7, borderRadius: 8, backgroundColor: c.accent }, webCursor("pointer")]}
               >
-                <Text style={{ color: c.accentForeground, fontSize: 12.5, fontWeight: "600" }}>完成</Text>
+                <Text style={{ color: c.accentForeground, fontSize: 12.5, fontWeight: "600" }}>{L("Done", "完成")}</Text>
               </Pressable>
             </View>
           </>

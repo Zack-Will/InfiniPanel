@@ -1,6 +1,7 @@
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
+import { useLang } from "./i18n";
 import { boardEventsSub, type BoardEvent } from "../shared/contracts";
 import {
   boardGetRpc,
@@ -40,6 +41,9 @@ export interface BoardState {
 }
 
 export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent) => void): BoardState {
+  const { L } = useLang();
+  const conflictMsgRef = useRef("");
+  conflictMsgRef.current = L("Canvas updated elsewhere — loaded the latest version.", "画布已在别处更新，已载入最新版本");
   const getBoard = useRpc(boardGetRpc);
   const saveBoard = useRpc(boardSaveRpc);
   const revertBoard = useRpc(boardRevertRpc);
@@ -195,7 +199,7 @@ export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent
           if (result.status === "conflict") {
             dropped.current = localVersion.current;
             adopt(result.stored);
-            setError("画布已在别处更新，已载入最新版本");
+            setError(conflictMsgRef.current);
             return;
           }
           setError(null);

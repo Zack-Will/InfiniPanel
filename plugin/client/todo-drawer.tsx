@@ -15,6 +15,7 @@ import {
   type TodoSummary,
 } from "../shared/todos";
 import { Dot } from "./agent-card";
+import { useLang } from "./i18n";
 import { workspaceTone } from "./layout";
 import { cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { webCursor, webGlass, webShadow } from "./web";
@@ -45,6 +46,7 @@ export function TodoHubDrawer({
   onCreateTodo(): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
   const [statusFilter, setStatusFilter] = useState<TodoStatusFilter>("all");
   const [sourceFilter, setSourceFilter] = useState<TodoSourceFilter>("all");
@@ -65,10 +67,13 @@ export function TodoHubDrawer({
         <View style={{ gap: 5 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-              已完成 {summary.done} / {summary.total}（{pct}%）
+              {L(`Completed ${summary.done} / ${summary.total} (${pct}%)`, `已完成 ${summary.done} / ${summary.total}（${pct}%）`)}
             </Text>
             <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-              {summary.cardTotal} 张待办卡 · {summary.noteTaskTotal} 条便签任务
+              {L(
+                `${summary.cardTotal} todo ${summary.cardTotal === 1 ? "card" : "cards"} · ${summary.noteTaskTotal} note ${summary.noteTaskTotal === 1 ? "task" : "tasks"}`,
+                `${summary.cardTotal} 张待办卡 · ${summary.noteTaskTotal} 条便签任务`,
+              )}
             </Text>
           </View>
           <View style={{ height: 4, borderRadius: 2, backgroundColor: c.surface0, overflow: "hidden" }}>
@@ -88,9 +93,9 @@ export function TodoHubDrawer({
       <View style={{ flexDirection: "row", backgroundColor: c.surface0, borderRadius: 9, padding: 2 }}>
         {(
           [
-            { id: "all", label: `全部 (${summary.total})` },
-            { id: "pending", label: `未完成 (${summary.pending})` },
-            { id: "done", label: `已完成 (${summary.done})` },
+            { id: "all", label: L(`All (${summary.total})`, `全部 (${summary.total})`) },
+            { id: "pending", label: L(`Pending (${summary.pending})`, `未完成 (${summary.pending})`) },
+            { id: "done", label: L(`Done (${summary.done})`, `已完成 (${summary.done})`) },
           ] as const
         ).map((t) => {
           const on = statusFilter === t.id;
@@ -122,9 +127,9 @@ export function TodoHubDrawer({
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {(
           [
-            { id: "all", label: "全部来源" },
-            { id: "card", label: `待办卡片 (${summary.cardTotal})` },
-            { id: "note", label: `便签任务 (${summary.noteTaskTotal})` },
+            { id: "all", label: L("All sources", "全部来源") },
+            { id: "card", label: L(`Todo cards (${summary.cardTotal})`, `待办卡片 (${summary.cardTotal})`) },
+            { id: "note", label: L(`Note tasks (${summary.noteTaskTotal})`, `便签任务 (${summary.noteTaskTotal})`) },
           ] as const
         ).map((s) => {
           const on = sourceFilter === s.id;
@@ -160,10 +165,10 @@ export function TodoHubDrawer({
             <Icon name="CheckSquare" size={24} color={c.foregroundMuted} />
             <Text style={{ color: c.foregroundMuted, fontSize: 12.5, textAlign: "center" }}>
               {summary.total === 0
-                ? "当前画布还没有待办卡片或便签任务"
+                ? L("No todo cards or note tasks on this canvas yet", "当前画布还没有待办卡片或便签任务")
                 : statusFilter === "pending"
-                  ? "所有待办都已完成！"
-                  : "当前筛选条件下暂无匹配待办"}
+                  ? L("All todos are complete!", "所有待办都已完成！")
+                  : L("No todos match the current filters", "当前筛选条件下暂无匹配待办")}
             </Text>
             {summary.total === 0 ? (
               <Pressable
@@ -188,7 +193,7 @@ export function TodoHubDrawer({
                 ]}
               >
                 <Icon name="Plus" size={12} color={c.accent} />
-                <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>新建待办卡片</Text>
+                <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("New todo card", "新建待办卡片")}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -196,6 +201,12 @@ export function TodoHubDrawer({
           filteredGroups.map((group) => {
             const hasBoth = group.todoCards.length > 0 && group.noteGroups.length > 0;
             const tone = group.archived ? "archived" : group.status ? workspaceTone(group.status) : null;
+            const groupLabel =
+              group.workspaceId === null
+                ? L("Free Canvas", "自由画布")
+                : group.label === "未命名工作区"
+                  ? L("Untitled workspace", "未命名工作区")
+                  : group.label;
             return (
               <View
                 key={group.key}
@@ -226,7 +237,7 @@ export function TodoHubDrawer({
                     <Icon name="LayoutDashboard" size={12} color={c.foregroundMuted} />
                   )}
                   <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, fontWeight: "600", flex: 1 }}>
-                    {group.label}
+                    {groupLabel}
                   </Text>
                   {group.pendingCount > 0 ? (
                     <View
@@ -237,15 +248,17 @@ export function TodoHubDrawer({
                         backgroundColor: withAlpha(c.accent, 0.14),
                       }}
                     >
-                      <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{group.pendingCount} 待办</Text>
+                      <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>
+                        {L(`${group.pendingCount} pending`, `${group.pendingCount} 待办`)}
+                      </Text>
                     </View>
                   ) : (
-                    <Text style={{ color: c.statusSuccess, fontSize: 10.5, fontWeight: "600" }}>全部完成</Text>
+                    <Text style={{ color: c.statusSuccess, fontSize: 10.5, fontWeight: "600" }}>{L("All done", "全部完成")}</Text>
                   )}
                   {group.workspaceId ? (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`定位工作区 ${group.label}`}
+                      accessibilityLabel={L(`Locate workspace ${groupLabel}`, `定位工作区 ${groupLabel}`)}
                       onPress={() => {
                         onLocateWorkspace(group.workspaceId!);
                         if (compact) onClose();
@@ -266,7 +279,7 @@ export function TodoHubDrawer({
                       ]}
                     >
                       <Icon name="Compass" size={10.5} color={c.foregroundMuted} />
-                      <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>工作区</Text>
+                      <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>{L("Workspace", "工作区")}</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -279,7 +292,7 @@ export function TodoHubDrawer({
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 2 }}>
                           <Icon name="CheckSquare" size={11} color={c.foregroundMuted} />
                           <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600" }}>
-                            独立待办卡片 ({group.todoCards.length})
+                            {L(`Standalone todo cards (${group.todoCards.length})`, `独立待办卡片 (${group.todoCards.length})`)}
                           </Text>
                         </View>
                       ) : null}
@@ -328,7 +341,7 @@ export function TodoHubDrawer({
 
                             <Pressable
                               accessibilityRole="button"
-                              accessibilityLabel={`定位待办卡片 ${item.title ?? item.text}`}
+                              accessibilityLabel={L(`Locate todo card ${item.title ?? item.text}`, `定位待办卡片 ${item.title ?? item.text}`)}
                               onPress={() => {
                                 onLocateCard(item.cardId);
                                 if (compact) onClose();
@@ -357,7 +370,7 @@ export function TodoHubDrawer({
                                   textDecorationLine: item.done ? "line-through" : "none",
                                 }}
                               >
-                                {item.text || "（空待办）"}
+                                {item.text || L("(Empty todo)", "（空待办）")}
                               </Text>
                               {item.sourceLabel ? (
                                 <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 1 }}>
@@ -376,7 +389,7 @@ export function TodoHubDrawer({
                                         fontWeight: "600",
                                       }}
                                     >
-                                      {item.sourceLabel}
+                                      {item.sourceLabel === "自动" ? L("Auto", "自动") : item.sourceLabel}
                                     </Text>
                                   </View>
                                 </View>
@@ -386,7 +399,7 @@ export function TodoHubDrawer({
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                               <Pressable
                                 accessibilityRole="button"
-                                accessibilityLabel="编辑待办卡片"
+                                accessibilityLabel={L("Edit todo card", "编辑待办卡片")}
                                 hitSlop={4}
                                 onPress={() => onEditCard(item.cardId)}
                                 style={[
@@ -405,7 +418,7 @@ export function TodoHubDrawer({
                               </Pressable>
                               <Pressable
                                 accessibilityRole="button"
-                                accessibilityLabel="跳转到对应卡片"
+                                accessibilityLabel={L("Jump to card", "跳转到对应卡片")}
                                 onPress={() => {
                                   onLocateCard(item.cardId);
                                   if (compact) onClose();
@@ -426,7 +439,7 @@ export function TodoHubDrawer({
                                 ]}
                               >
                                 <Icon name="ArrowUpRight" size={11} color={c.accent} />
-                                <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600" }}>定位</Text>
+                                <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600" }}>{L("Locate", "定位")}</Text>
                               </Pressable>
                             </View>
                           </View>
@@ -444,12 +457,16 @@ export function TodoHubDrawer({
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 2 }}>
                         <Icon name="StickyNote" size={11} color={c.foregroundMuted} />
                         <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "600" }}>
-                          便签内任务 ({group.noteGroups.reduce((s, ng) => s + ng.tasks.length, 0)})
+                          {L(
+                            `Note tasks (${group.noteGroups.reduce((s, ng) => s + ng.tasks.length, 0)})`,
+                            `便签内任务 (${group.noteGroups.reduce((s, ng) => s + ng.tasks.length, 0)})`,
+                          )}
                         </Text>
                       </View>
 
                       {group.noteGroups.map((ng) => {
                         const sw = cardSwatch(theme, ng.color, "note");
+                        const noteTitle = !ng.noteTitle || ng.noteTitle === "未命名便签" ? L("Untitled note", "未命名便签") : ng.noteTitle;
                         return (
                           <View
                             key={ng.cardId}
@@ -478,14 +495,14 @@ export function TodoHubDrawer({
                             >
                               <Icon name="StickyNote" size={11.5} color={sw.strip} />
                               <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11.5, fontWeight: "600", flex: 1 }}>
-                                {ng.noteTitle}
+                                {noteTitle}
                               </Text>
                               <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>
                                 {ng.doneCount}/{ng.totalCount}
                               </Text>
                               <Pressable
                                 accessibilityRole="button"
-                                accessibilityLabel={`跳转到便签 ${ng.noteTitle}`}
+                                accessibilityLabel={L(`Jump to note ${noteTitle}`, `跳转到便签 ${noteTitle}`)}
                                 onPress={() => {
                                   onLocateCard(ng.cardId);
                                   if (compact) onClose();
@@ -506,7 +523,7 @@ export function TodoHubDrawer({
                                 ]}
                               >
                                 <Icon name="ArrowUpRight" size={10.5} color={c.accent} />
-                                <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>定位便签</Text>
+                                <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{L("Locate note", "定位便签")}</Text>
                               </Pressable>
                             </View>
 
@@ -583,7 +600,7 @@ export function TodoHubDrawer({
 
   if (compact) {
     return (
-      <Modal title="待办总览" open={open} onOpenChange={(o) => !o && onClose()}>
+      <Modal title={L("Todo Hub", "待办总览")} open={open} onOpenChange={(o) => !o && onClose()}>
         <Modal.Content scrollable={false} contentContainerStyle={{ padding: 14, flex: 1 }}>
           {content}
         </Modal.Content>
@@ -615,17 +632,19 @@ export function TodoHubDrawer({
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Icon name="CheckSquare" size={14} color={c.accent} />
-          <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>待办总览</Text>
+          <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>{L("Todo Hub", "待办总览")}</Text>
           {summary.pending > 0 ? (
             <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: withAlpha(c.accent, 0.16) }}>
-              <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600" }}>{summary.pending} 待处理</Text>
+              <Text style={{ color: c.accent, fontSize: 10.5, fontWeight: "600" }}>
+                {L(`${summary.pending} pending`, `${summary.pending} 待处理`)}
+              </Text>
             </View>
           ) : null}
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="新建待办卡片"
+            accessibilityLabel={L("New todo card", "新建待办卡片")}
             onPress={() => {
               onClose();
               onCreateTodo();
@@ -644,11 +663,11 @@ export function TodoHubDrawer({
             ]}
           >
             <Icon name="Plus" size={12} color={c.accent} />
-            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>新建</Text>
+            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>{L("New", "新建")}</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭待办总览"
+            accessibilityLabel={L("Close Todo Hub", "关闭待办总览")}
             onPress={onClose}
             style={[{ width: 26, height: 26, borderRadius: 7, alignItems: "center", justifyContent: "center" }, webCursor("pointer")]}
           >

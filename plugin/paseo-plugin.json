@@ -1,9 +1,25 @@
 {
   "id": "infinipanel",
-  "media": [],
+  "name": "InfiniPanel",
+  "description": "Infinite Freeform canvas for each Paseo project: workspaces, agent trees, Markdown notes, todo hub, and orchestration.",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-canvas-en.png",
+    "assets/screenshot-todo-en.png",
+    "assets/screenshot-chat-en.png"
+  ],
+  "translations": {
+    "zh-CN": {
+      "name": "InfiniPanel 无限画布",
+      "description": "每个 Paseo 项目一张无限画布：工作区、agent 树、Markdown 便签、待办总览与多 agent 编排。",
+      "media": [
+        "assets/screenshot-canvas-zh-CN.png",
+        "assets/screenshot-todo-zh-CN.png",
+        "assets/screenshot-chat-zh-CN.png"
+      ]
+    }
+  },
   "requirements": {
     "paseo": ">=0.20.0"
-  },
-  "name": "InfiniPanel",
-  "description": "每个项目一张无限画布：工作区、agent 树、分区，一屏看全。"
+  }
 }

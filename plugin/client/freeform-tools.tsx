@@ -3,6 +3,7 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef } from "react";
 import { PanResponder, Platform, Pressable, Text, View } from "react-native";
 import type { CardColor } from "../shared/model";
+import { swatchLabel, useLang } from "./i18n";
 import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useViewportApi } from "./viewport";
 import { attachWebDragHandle, webCursor, webGlass, webShadow } from "./web";
@@ -30,6 +31,7 @@ export function CardResizeHandle({
   onCommit(size: { w: number; h: number }): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const viewport = useViewportApi();
   const handleRef = useRef<View | null>(null);
   const viewportRef = useRef(viewport);
@@ -115,7 +117,7 @@ export function CardResizeHandle({
       ref={handleRef}
       {...responder.panHandlers}
       accessibilityRole="adjustable"
-      accessibilityLabel="拖动调整卡片大小"
+      accessibilityLabel={L("Drag to resize card", "拖动调整卡片大小")}
       style={[
         {
           position: "absolute",
@@ -176,6 +178,7 @@ export function MultiSelectBar({
   onClear(): void;
 }) {
   const total = cardCount + regionCount;
+  const { isZh, L } = useLang();
   if (total < 2) return null;
   const c = theme.colors;
   const glass = chromeSurface(theme);
@@ -234,7 +237,9 @@ export function MultiSelectBar({
           webShadow("lg"),
         ]}
       >
-        <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "700", marginRight: 2 }}>已选 {total} 项</Text>
+        <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "700", marginRight: 2 }}>
+          {L(`${total} selected`, `已选 ${total} 项`)}
+        </Text>
 
         {cardCount > 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -244,7 +249,7 @@ export function MultiSelectBar({
                 <Pressable
                   key={col}
                   accessibilityRole="button"
-                  accessibilityLabel={`批量换色：${sw.label}`}
+                  accessibilityLabel={L(`Recolor: ${swatchLabel(col, isZh)}`, `批量换色：${swatchLabel(col, isZh)}`)}
                   onPress={() => onBatchRecolor(col)}
                   style={[
                     {
@@ -264,15 +269,15 @@ export function MultiSelectBar({
         ) : null}
 
         <View style={{ width: 1, height: 16, backgroundColor: c.border, marginHorizontal: 2 }} />
-        {btn("AlignLeft", "左对齐", onAlignLeft)}
-        {btn("ArrowUp", "顶对齐", onAlignTop)}
-        {btn("ListTree", "纵排整理", onStackVertical)}
-        {regionCount > 0 ? btn("Layers", "归入新分区", onGroupSection) : null}
-        {cardCount > 0 ? btn("Trash2", `删 ${cardCount} 卡片`, onBatchDeleteCards, true) : null}
+        {btn("AlignLeft", L("Align left", "左对齐"), onAlignLeft)}
+        {btn("ArrowUp", L("Align top", "顶对齐"), onAlignTop)}
+        {btn("ListTree", L("Stack", "纵排整理"), onStackVertical)}
+        {regionCount > 0 ? btn("Layers", L("Group section", "归入新分区"), onGroupSection) : null}
+        {cardCount > 0 ? btn("Trash2", L(`Delete ${cardCount}`, `删 ${cardCount} 卡片`), onBatchDeleteCards, true) : null}
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="取消多选"
+          accessibilityLabel={L("Clear selection", "取消多选")}
           onPress={onClear}
           style={[{ padding: 4, marginLeft: 2 }, webCursor("pointer")]}
         >
@@ -294,6 +299,7 @@ export function ConnectingBanner({
   onCancel(): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
   return (
     <View
@@ -326,10 +332,10 @@ export function ConnectingBanner({
       >
         <Icon name="Link2" size={14} color={c.accent} />
         <Text style={{ color: c.foreground, fontSize: 12.5 }}>
-          从「{fromLabel}」连线：点击目标卡片或工作区完成连接
+          {L(`Connecting from "${fromLabel}": click a target card or workspace`, `从「${fromLabel}」连线：点击目标卡片或工作区完成连接`)}
         </Text>
         <Pressable accessibilityRole="button" onPress={onCancel} style={webCursor("pointer")}>
-          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>取消</Text>
+          <Text style={{ color: c.accent, fontSize: 12.5, fontWeight: "600" }}>{L("Cancel", "取消")}</Text>
         </Pressable>
       </View>
     </View>

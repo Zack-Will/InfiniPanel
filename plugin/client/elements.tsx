@@ -11,8 +11,8 @@ import { ago, prettyModel } from "./format";
 import { CardResizeHandle } from "./freeform-tools";
 import { ModelIcon } from "./model-icon";
 import { NoteMarkdown } from "./note-markdown";
+import { bucketLabel, cardKindMeta, swatchLabel, useLang } from "./i18n";
 import {
-  BUCKET_LABEL,
   G,
   workspaceTone,
   type ArchiveLayout,
@@ -25,14 +25,29 @@ import {
   type TreeNode,
   type VisualLink,
 } from "./layout";
-import { CARD_COLORS, CARD_KIND_META, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
+import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useDraggable, useRegionDragOffset, type ZoomLevel } from "./viewport";
 import { attachWebHover, webBottomFade, webCursor, webGlass, webShadow, webTransition } from "./web";
 
 export { Dot } from "./agent-card";
 
 const TONE_ORDER: Tone[] = ["need", "fail", "run", "review", "idle", "archived"];
-const TONE_LABEL: Record<Tone, string> = { need: "需介入", fail: "出错", run: "运行中", review: "待查看", idle: "空闲", archived: "已归档" };
+function toneLabel(tone: Tone, isZh: boolean): string {
+  switch (tone) {
+    case "need":
+      return isZh ? "需介入" : "needs input";
+    case "fail":
+      return isZh ? "出错" : "error";
+    case "run":
+      return isZh ? "运行中" : "running";
+    case "review":
+      return isZh ? "待查看" : "review";
+    case "idle":
+      return isZh ? "空闲" : "idle";
+    case "archived":
+      return isZh ? "已归档" : "archived";
+  }
+}
 
 function IconAction({
   theme,
@@ -80,13 +95,14 @@ function IconAction({
 }
 
 function ToneCounts({ theme, tones }: { theme: PluginTheme; tones: Partial<Record<Tone, number>> }) {
+  const { isZh } = useLang();
   return (
     <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
       {TONE_ORDER.filter((t) => tones[t]).map((t) => (
         <View key={t} style={{ flexDirection: "row", gap: 5, alignItems: "center" }}>
           <Dot theme={theme} tone={t} />
           <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            {tones[t]} {TONE_LABEL[t]}
+            {tones[t]} {toneLabel(t, isZh)}
           </Text>
         </View>
       ))}
@@ -131,6 +147,7 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
   onSelectConnector?(connectorId: string): void;
   onDeleteConnector?(connectorId: string): void;
 }) {
+  const { L } = useLang();
   if (!links.length) return null;
   const c = theme.colors;
   return (
@@ -217,7 +234,7 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
             {isCustom && link.connectorId ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={link.label ? `连线：${link.label}` : "选中或删除连线"}
+                accessibilityLabel={link.label ? L(`Connector: ${link.label}`, `连线：${link.label}`) : L("Select or delete connector", "选中或删除连线")}
                 onPress={(e) => {
                   (e as { stopPropagation?: () => void }).stopPropagation?.();
                   if (isSelected) onDeleteConnector?.(link.connectorId!);
@@ -246,7 +263,7 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
                 {isSelected ? (
                   <>
                     <Icon name="Trash2" size={11} color={c.statusDanger} />
-                    <Text style={{ color: c.statusDanger, fontSize: 10.5, fontWeight: "600" }}>删连线</Text>
+                    <Text style={{ color: c.statusDanger, fontSize: 10.5, fontWeight: "600" }}>{L("Unlink", "删连线")}</Text>
                   </>
                 ) : link.label ? (
                   <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
@@ -282,6 +299,7 @@ export const SectionView = memo(function SectionView({
   onDrop(key: string, delta: Point): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const { section, rect } = layout;
   const swatch = cardSwatch(theme, section.color ?? "default");
   const alert = Boolean(layout.tones.need || layout.tones.fail);
@@ -327,17 +345,19 @@ export const SectionView = memo(function SectionView({
         <Icon name="ChevronRight" size={14} color={c.foregroundMuted} />
         {!far ? (
           <>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{layout.memberCount} 工作区</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+              {L(`${layout.memberCount} workspace${layout.memberCount === 1 ? "" : "s"}`, `${layout.memberCount} 工作区`)}
+            </Text>
             <ToneCounts theme={theme} tones={layout.tones} />
             {layout.todoTotal > 0 ? (
               <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                {layout.todoDone}/{layout.todoTotal} 待办
+                {L(`${layout.todoDone}/${layout.todoTotal} todo${layout.todoTotal === 1 ? "" : "s"}`, `${layout.todoDone}/${layout.todoTotal} 待办`)}
               </Text>
             ) : null}
           </>
         ) : null}
         <View style={{ flex: 1 }} />
-        <IconAction theme={theme} icon="Sliders" label="编辑分区" onPress={() => onEdit(section.id)} />
+        <IconAction theme={theme} icon="Sliders" label={L("Edit section", "编辑分区")} onPress={() => onEdit(section.id)} />
       </Animated.View>
     );
   }
@@ -382,12 +402,14 @@ export const SectionView = memo(function SectionView({
           <Text style={{ color: c.foreground, fontWeight: "600", fontSize: far ? 22 : 13 }}>{section.title}</Text>
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{layout.memberCount}</Text>
         </View>
-        <IconAction theme={theme} icon="ChevronDown" label="收起分区" onPress={() => onToggle(section.id)} size={13} />
-        <IconAction theme={theme} icon="Sliders" label="编辑分区" onPress={() => onEdit(section.id)} size={13} />
+        <IconAction theme={theme} icon="ChevronDown" label={L("Collapse section", "收起分区")} onPress={() => onToggle(section.id)} size={13} />
+        <IconAction theme={theme} icon="Sliders" label={L("Edit section", "编辑分区")} onPress={() => onEdit(section.id)} size={13} />
       </View>
       {layout.memberCount === 0 ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingTop: 18 }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>空分区 · 点击上方设置图标可将工作区加入此分区</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+            {L("Empty section · Click the settings icon above to add workspaces", "空分区 · 点击上方设置图标可将工作区加入此分区")}
+          </Text>
         </View>
       ) : null}
     </Animated.View>
@@ -438,6 +460,7 @@ export const RegionView = memo(function RegionView({
   onFocusCompact?(workspaceId: string): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const ws = region.workspace;
   const tone: Tone = ws.archived ? "archived" : workspaceTone(ws.status);
   const alert = tone === "need" || tone === "fail";
@@ -503,7 +526,7 @@ export const RegionView = memo(function RegionView({
               <ToneCounts theme={theme} tones={region.tones} />
               {region.todoTotal > 0 ? (
                 <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                  {region.todoDone}/{region.todoTotal} 待办
+                  {L(`${region.todoDone}/${region.todoTotal} todo${region.todoTotal === 1 ? "" : "s"}`, `${region.todoDone}/${region.todoTotal} 待办`)}
                 </Text>
               ) : null}
             </>
@@ -511,9 +534,9 @@ export const RegionView = memo(function RegionView({
         </View>
         {!far ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-            {region.pinned ? <IconAction theme={theme} icon="PinOff" label="取消固定位置" onPress={() => onUnpin(ws.id)} /> : null}
-            <IconAction theme={theme} icon="ChevronRight" label="展开工作区" onPress={() => onToggle(ws.id)} />
-            <IconAction theme={theme} icon="ArrowUpRight" label="打开工作区" onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
+            {region.pinned ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} /> : null}
+            <IconAction theme={theme} icon="ChevronRight" label={L("Expand workspace", "展开工作区")} onPress={() => onToggle(ws.id)} />
+            <IconAction theme={theme} icon="ArrowUpRight" label={L("Open workspace", "打开工作区")} onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
           </View>
         ) : null}
       </Animated.View>
@@ -567,7 +590,7 @@ export const RegionView = memo(function RegionView({
             <>
               <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, backgroundColor: c.surface0, borderWidth: 1, borderColor: c.border }}>
                 <Text style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
-                  {ws.kind === "worktree" ? "worktree" : BUCKET_LABEL[ws.status]}
+                  {ws.kind === "worktree" ? "worktree" : bucketLabel(ws.status, isZh)}
                 </Text>
               </View>
               {region.pinned ? <Icon name="Pin" size={12} color={c.accent} /> : null}
@@ -577,13 +600,18 @@ export const RegionView = memo(function RegionView({
         {!far ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
             {!ws.archived && onStartConnect ? (
-              <IconAction theme={theme} icon="Link2" label="从该工作区拉出连线" onPress={() => onStartConnect({ type: "workspace", id: ws.id }, ws.name)} />
+              <IconAction
+                theme={theme}
+                icon="Link2"
+                label={L("Connect from this workspace", "从该工作区拉出连线")}
+                onPress={() => onStartConnect({ type: "workspace", id: ws.id }, ws.name)}
+              />
             ) : null}
-            {!ws.archived ? <IconAction theme={theme} icon="Send" label="在此工作区派发任务" onPress={() => onQuickDispatch(ws.id)} /> : null}
-            {!ws.archived ? <IconAction theme={theme} icon="Plus" label="在此工作区添加卡片" onPress={() => onQuickAddCard(ws.id)} /> : null}
-            {region.pinned && !ws.archived ? <IconAction theme={theme} icon="PinOff" label="取消固定位置" onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
-            <IconAction theme={theme} icon="ChevronDown" label="收起工作区" onPress={() => onToggle(ws.id)} />
-            <IconAction theme={theme} icon="ArrowUpRight" label="打开工作区" onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
+            {!ws.archived ? <IconAction theme={theme} icon="Send" label={L("Dispatch task in this workspace", "在此工作区派发任务")} onPress={() => onQuickDispatch(ws.id)} /> : null}
+            {!ws.archived ? <IconAction theme={theme} icon="Plus" label={L("Add card to this workspace", "在此工作区添加卡片")} onPress={() => onQuickAddCard(ws.id)} /> : null}
+            {region.pinned && !ws.archived ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
+            <IconAction theme={theme} icon="ChevronDown" label={L("Collapse workspace", "收起工作区")} onPress={() => onToggle(ws.id)} />
+            <IconAction theme={theme} icon="ArrowUpRight" label={L("Open workspace", "打开工作区")} onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
           </View>
         ) : null}
       </View>
@@ -604,7 +632,9 @@ export const RegionView = memo(function RegionView({
 
       {region.nodes.length === 0 && region.cardCount === 0 && !far ? (
         <View style={{ position: "absolute", left: 16, right: 16, top: G.regionHeader + 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-          <Text style={{ color: c.foregroundMuted, fontSize: 12, flex: 1 }}>还没有 agent，可以直接派发或打开对话</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 12, flex: 1 }}>
+            {L("No agents yet — dispatch a task or start a chat", "还没有 agent，可以直接派发或打开对话")}
+          </Text>
           {!ws.archived ? (
             <Pressable
               accessibilityRole="button"
@@ -612,7 +642,7 @@ export const RegionView = memo(function RegionView({
               style={[{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7, backgroundColor: withAlpha(c.accent, 0.14), borderWidth: 1, borderColor: withAlpha(c.accent, 0.45) }, webCursor("pointer")]}
             >
               <Icon name="Send" size={11} color={c.accent} />
-              <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>派发</Text>
+              <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>{L("Dispatch", "派发")}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -637,7 +667,7 @@ export const RegionView = memo(function RegionView({
           }}
         >
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-            {region.agentCount} agent
+            {L(`${region.agentCount} agent${region.agentCount === 1 ? "" : "s"}`, `${region.agentCount} agent`)}
           </Text>
           {!ws.archived && region.archivedCount > 0 ? (
             onToggleArchivedSessions ? (
@@ -645,8 +675,14 @@ export const RegionView = memo(function RegionView({
                 accessibilityRole="button"
                 accessibilityLabel={
                   region.showingArchived
-                    ? `隐藏本工作区 ${region.archivedCount} 个已归档会话`
-                    : `展开本工作区 ${region.hiddenArchived} 个已归档会话`
+                    ? L(
+                        `Hide ${region.archivedCount} archived session${region.archivedCount === 1 ? "" : "s"} in this workspace`,
+                        `隐藏本工作区 ${region.archivedCount} 个已归档会话`,
+                      )
+                    : L(
+                        `Show ${region.hiddenArchived} archived session${region.hiddenArchived === 1 ? "" : "s"} in this workspace`,
+                        `展开本工作区 ${region.hiddenArchived} 个已归档会话`,
+                      )
                 }
                 onPress={(e) => {
                   (e as { stopPropagation?: () => void }).stopPropagation?.();
@@ -676,12 +712,14 @@ export const RegionView = memo(function RegionView({
                     fontWeight: region.showingArchived ? "600" : "400",
                   }}
                 >
-                  {region.showingArchived ? `收起 ${region.archivedCount} 归档` : `+${region.hiddenArchived} 归档`}
+                  {region.showingArchived
+                    ? L(`Hide ${region.archivedCount} archived`, `收起 ${region.archivedCount} 归档`)
+                    : L(`+${region.hiddenArchived} archived`, `+${region.hiddenArchived} 归档`)}
                 </Text>
               </Pressable>
             ) : (
               <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                (+{region.hiddenArchived} 归档)
+                {L(`(+${region.hiddenArchived} archived)`, `(+${region.hiddenArchived} 归档)`)}
               </Text>
             )
           ) : null}
@@ -707,7 +745,7 @@ export const RegionView = memo(function RegionView({
           ) : null}
           <View style={{ flex: 1 }} />
           {ws.lastActivityAt ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(ws.lastActivityAt)}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{ago(ws.lastActivityAt, isZh)}</Text>
           ) : null}
         </View>
       ) : null}
@@ -757,6 +795,7 @@ export const CardView = memo(function CardView({
   onDelete(cardId: string): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const { card, rect } = layout;
   const key = `card:${card.id}`;
   const regionOffset = useRegionDragOffset(card.workspaceId);
@@ -809,12 +848,12 @@ export const CardView = memo(function CardView({
   const translateY = regionOffset ? Animated.add(drag.offset.y, regionOffset.y) : drag.offset.y;
 
   const swatch = cardSwatch(theme, card.color, card.kind);
-  const meta = CARD_KIND_META[card.kind] ?? CARD_KIND_META.note;
+  const meta = cardKindMeta(card.kind, isZh) ?? cardKindMeta("note", isZh);
   const sourceLabel =
     card.source === "sidecar"
       ? "Sidecar"
       : card.source === "auto"
-        ? "自动"
+        ? L("Auto", "自动")
         : card.createdBy.startsWith("agent:")
           ? "Master"
           : null;
@@ -872,7 +911,7 @@ export const CardView = memo(function CardView({
               <Pressable
                 key={col}
                 accessibilityRole="button"
-                accessibilityLabel={`颜色：${sw.label}`}
+                accessibilityLabel={L(`Color: ${swatchLabel(col, isZh)}`, `颜色：${swatchLabel(col, isZh)}`)}
                 onPress={(e) => {
                   (e as { stopPropagation?: () => void }).stopPropagation?.();
                   onRecolor(card.id, col);
@@ -892,11 +931,11 @@ export const CardView = memo(function CardView({
             );
           })}
           <View style={{ width: 1, height: 14, backgroundColor: c.border, marginHorizontal: 2 }} />
-          <IconAction theme={theme} icon="Pencil" label="编辑卡片" onPress={() => onEdit(card.id)} size={13} />
+          <IconAction theme={theme} icon="Pencil" label={L("Edit card", "编辑卡片")} onPress={() => onEdit(card.id)} size={13} />
           <IconAction
             theme={theme}
             icon="Link2"
-            label="拉出自由连线"
+            label={L("Connect to another item", "拉出自由连线")}
             onPress={() =>
               onStartConnect(
                 { type: "card", id: card.id },
@@ -905,9 +944,9 @@ export const CardView = memo(function CardView({
             }
             size={13}
           />
-          <IconAction theme={theme} icon="Copy" label="复制卡片" onPress={() => onDuplicate(card.id)} size={13} />
-          {card.workspaceId ? <IconAction theme={theme} icon="ExternalLink" label="移出工作区变为自由卡片" onPress={() => onDetach(card.id)} size={13} /> : null}
-          <IconAction theme={theme} icon="Trash2" label="删除卡片" onPress={() => onDelete(card.id)} tint={c.statusDanger} size={13} />
+          <IconAction theme={theme} icon="Copy" label={L("Duplicate card", "复制卡片")} onPress={() => onDuplicate(card.id)} size={13} />
+          {card.workspaceId ? <IconAction theme={theme} icon="ExternalLink" label={L("Detach to free card", "移出工作区变为自由卡片")} onPress={() => onDetach(card.id)} size={13} /> : null}
+          <IconAction theme={theme} icon="Trash2" label={L("Delete card", "删除卡片")} onPress={() => onDelete(card.id)} tint={c.statusDanger} size={13} />
         </View>
       ) : null}
 
@@ -986,7 +1025,7 @@ export const CardView = memo(function CardView({
               onPress={commitInline}
               style={[{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: c.accent }, webCursor("pointer")]}
             >
-              <Text style={{ color: c.accentForeground, fontSize: 10, fontWeight: "600" }}>完成</Text>
+              <Text style={{ color: c.accentForeground, fontSize: 10, fontWeight: "600" }}>{L("Done", "完成")}</Text>
             </Pressable>
           ) : card.agentId ? (
             <Icon name="Link2" size={11} color={c.foregroundMuted} />
@@ -1060,14 +1099,14 @@ export const CardView = memo(function CardView({
                   textDecorationLine: card.done ? "line-through" : "none",
                 }}
               >
-                {card.text || "（空待办）"}
+                {card.text || L("(Empty todo)", "（空待办）")}
               </Text>
             </View>
           </View>
         ) : card.kind === "file" ? (
           <View {...drag.panHandlers} style={[{ gap: 3 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
             <Text numberOfLines={1} style={{ color: c.foreground, fontSize: zoom === "far" ? 17 : 12.5, fontWeight: "600" }}>
-              {card.filePath || card.title || card.text || "（未指定文件）"}
+              {card.filePath || card.title || card.text || L("(No file path)", "（未指定文件）")}
             </Text>
             {card.filePath && card.text && card.text !== card.filePath ? (
               <Text numberOfLines={card.size ? 8 : 2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
@@ -1099,7 +1138,9 @@ export const CardView = memo(function CardView({
                 style={{ color: c.foreground, fontSize: zoom === "far" ? 18 : 13, lineHeight: zoom === "far" ? 22 : 18 }}
               >
                 {(card.kind === "note" ? stripMarkdown(card.text) : card.text) ||
-                  (card.kind === "link" ? card.url ?? "（空链接）" : "（空便签，双击输入 Markdown）")}
+                  (card.kind === "link"
+                    ? card.url ?? L("(Empty link)", "（空链接）")
+                    : L("(Empty note — double-click for Markdown)", "（空便签，双击输入 Markdown）"))}
               </Text>
             )}
           </View>
@@ -1169,7 +1210,7 @@ export const CardView = memo(function CardView({
                 }}
               >
                 <Icon name="ChevronDown" size={10} color={swatch.strip} />
-                <Text style={{ color: c.foregroundMuted, fontSize: 9.5, fontWeight: "500" }}>悬停展开</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 9.5, fontWeight: "500" }}>{L("Hover to expand", "悬停展开")}</Text>
               </View>
             ) : null}
           </View>
@@ -1234,6 +1275,7 @@ export const ControlZone = memo(function ControlZone({
   onJumpNeeds(): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const drag = useDraggable({ enabled: true, onDrop: (d) => onDrop("ctrl", d) });
   const hasMaster = Boolean(master?.agentId);
   const masterRunning = masterAgent?.status === "running" || masterAgent?.status === "initializing";
@@ -1268,14 +1310,16 @@ export const ControlZone = memo(function ControlZone({
           style={[{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 2 }, webCursor(drag.dragging ? "grabbing" : "grab")]}
         >
           <Icon name="Compass" size={14} color={c.accent} />
-          <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>控制区</Text>
+          <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flexShrink: 0 }}>
+            {L("Control Zone", "控制区")}
+          </Text>
           {rect.pinned ? <Icon name="Pin" size={11} color={c.accent} /> : null}
-          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, marginLeft: 4 }}>
-            {stats.regions} 工作区 · {stats.running} 运行
+          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11, marginLeft: 3, flex: 1 }}>
+            {L(`${stats.regions} ws · ${stats.running} live`, `${stats.regions} 工作区 · ${stats.running} 运行`)}
           </Text>
         </View>
-        {rect.pinned ? <IconAction theme={theme} icon="PinOff" label="取消固定控制区" onPress={onUnpin} size={13} /> : null}
-        <IconAction theme={theme} icon="Settings" label="项目编排设置" onPress={onOpenSettings} size={14} />
+        {rect.pinned ? <IconAction theme={theme} icon="PinOff" label={L("Unpin control zone", "取消固定控制区")} onPress={onUnpin} size={13} /> : null}
+        <IconAction theme={theme} icon="Settings" label={L("Project orchestration settings", "项目编排设置")} onPress={onOpenSettings} size={14} />
       </View>
 
       {/* Master Card */}
@@ -1314,12 +1358,18 @@ export const ControlZone = memo(function ControlZone({
           </View>
           <Text numberOfLines={2} style={{ color: masterError ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
             {masterBusy
-              ? "正在启动 Master…"
+              ? L("Starting Master…", "正在启动 Master…")
               : masterError
                 ? masterError
                 : hasMaster
-                  ? `${masterRunning ? "正在处理编排任务" : "待命"} · 点击打开对话`
-                  : "点击启动项目总控，负责拆解任务、派发 Main 与整理画布"}
+                  ? L(
+                      `${masterRunning ? "Orchestrating tasks" : "Standby"} · Click to open chat`,
+                      `${masterRunning ? "正在处理编排任务" : "待命"} · 点击打开对话`,
+                    )
+                  : L(
+                      "Click to start the project Master to break down tasks, dispatch Main agents, and organize the canvas",
+                      "点击启动项目总控，负责拆解任务、派发 Main 与整理画布",
+                    )}
           </Text>
         </Pressable>
 
@@ -1364,7 +1414,7 @@ export const ControlZone = memo(function ControlZone({
             ]}
           >
             <Icon name="Send" size={11} color={c.accent} />
-            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>派发任务</Text>
+            <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>{L("Dispatch task", "派发任务")}</Text>
           </Pressable>
         </View>
       </View>
@@ -1382,7 +1432,7 @@ export const ControlZone = memo(function ControlZone({
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
           <Dot theme={theme} tone={sidecarTone} />
-          <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>Sidecar 巡检</Text>
+          <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>{L("Sidecar Patrol", "Sidecar 巡检")}</Text>
           <View
             style={{
               paddingHorizontal: 6,
@@ -1392,7 +1442,7 @@ export const ControlZone = memo(function ControlZone({
             }}
           >
             <Text style={{ color: sidecar?.implemented ? c.statusSuccess : c.foregroundMuted, fontSize: 10, fontWeight: "500" }}>
-              {sidecar?.implemented ? (sidecar.enabled ? "已启用" : "已关闭") : "接口就绪"}
+              {sidecar?.implemented ? (sidecar.enabled ? L("Enabled", "已启用") : L("Disabled", "已关闭")) : L("API ready", "接口就绪")}
             </Text>
           </View>
         </View>
@@ -1405,16 +1455,19 @@ export const ControlZone = memo(function ControlZone({
           }}
         >
           {sidecar?.state === "running"
-            ? "正在巡检近期对话与待办…"
+            ? L("Scanning recent chats and todos…", "正在巡检近期对话与待办…")
             : sidecar?.state === "error" && sidecar.lastError
-              ? `上次巡检失败：${sidecar.lastError}`
+              ? L(`Last patrol failed: ${sidecar.lastError}`, `上次巡检失败：${sidecar.lastError}`)
               : sidecar?.lastRunAt
-                ? `上次 ${ago(sidecar.lastRunAt)} · 发现 ${sidecar.lastFindingCount} 项遗漏`
+                ? L(
+                    `Last run ${ago(sidecar.lastRunAt, isZh)} · ${sidecar.lastFindingCount} finding${sidecar.lastFindingCount === 1 ? "" : "s"}`,
+                    `上次 ${ago(sidecar.lastRunAt, isZh)} · 发现 ${sidecar.lastFindingCount} 项遗漏`,
+                  )
                 : sidecar?.implemented
                   ? sidecar.enabled
-                    ? "等待下一次活动防抖或定时触发巡检"
-                    : "在设置中启用后可定期巡检遗漏待办"
-                  : "已预留巡检配置与报告接口，待后端接入巡检引擎"}
+                    ? L("Waiting for next activity debounce or scheduled patrol", "等待下一次活动防抖或定时触发巡检")
+                    : L("Enable in Settings to periodically catch missed todos", "在设置中启用后可定期巡检遗漏待办")
+                  : L("Patrol config & report APIs ready; awaiting backend engine", "已预留巡检配置与报告接口，待后端接入巡检引擎")}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Pressable
@@ -1438,10 +1491,10 @@ export const ControlZone = memo(function ControlZone({
             ]}
           >
             <Icon name="Play" size={10} color={c.foreground} />
-            <Text style={{ color: c.foreground, fontSize: 11 }}>{sidecarBusy ? "巡检中…" : "立即巡检"}</Text>
+            <Text style={{ color: c.foreground, fontSize: 11 }}>{sidecarBusy ? L("Scanning…", "巡检中…") : L("Run now", "立即巡检")}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={onOpenReports} style={webCursor("pointer")}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>报告历史</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>{L("Report history", "报告历史")}</Text>
           </Pressable>
         </View>
       </View>
@@ -1468,9 +1521,9 @@ export const ControlZone = memo(function ControlZone({
         >
           <Icon name="AlertTriangle" size={13} color={c.statusWarning} />
           <Text style={{ color: c.statusWarning, fontSize: 12, fontWeight: "600", flex: 1 }}>
-            {stats.needs} 个工作区需要介入
+            {L(`${stats.needs} workspace${stats.needs === 1 ? "" : "s"} need${stats.needs === 1 ? "s" : ""} input`, `${stats.needs} 个工作区需要介入`)}
           </Text>
-          <Text style={{ color: c.statusWarning, fontSize: 11 }}>定位 ↗</Text>
+          <Text style={{ color: c.statusWarning, fontSize: 11 }}>{L("Locate ↗", "定位 ↗")}</Text>
         </Pressable>
       ) : null}
 
@@ -1492,7 +1545,9 @@ export const ControlZone = memo(function ControlZone({
           ]}
         >
           <Icon name="FolderPlus" size={13} color={c.accentForeground} />
-          <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>导入 {stats.tray} 个已有工作区</Text>
+          <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>
+            {L(`Import ${stats.tray} existing workspace${stats.tray === 1 ? "" : "s"}`, `导入 ${stats.tray} 个已有工作区`)}
+          </Text>
         </Pressable>
       ) : null}
     </Animated.View>
@@ -1502,11 +1557,12 @@ export const ControlZone = memo(function ControlZone({
 // ---------- Band labels & archive ----------
 
 export function BandLabelView({ band, theme, zoom }: { band: BandLabel; theme: PluginTheme; zoom: ZoomLevel }) {
+  const { isZh } = useLang();
   return (
     <View pointerEvents="none" style={{ position: "absolute", left: band.x, top: band.y, flexDirection: "row", gap: 8, alignItems: "center" }}>
       <Dot theme={theme} tone={workspaceTone(band.bucket)} size={zoom === "far" ? 16 : 9} />
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: zoom === "far" ? 28 : 13.5, fontWeight: "600" }}>
-        {BUCKET_LABEL[band.bucket]} · {band.count}
+        {bucketLabel(band.bucket, isZh)} · {band.count}
       </Text>
     </View>
   );
@@ -1514,6 +1570,7 @@ export function BandLabelView({ band, theme, zoom }: { band: BandLabel; theme: P
 
 export function ArchiveView({ archive, theme, onToggle }: { archive: ArchiveLayout; theme: PluginTheme; onToggle(): void }) {
   const c = theme.colors;
+  const { L } = useLang();
   const r = archive.rect;
   return (
     <Pressable
@@ -1540,9 +1597,11 @@ export function ArchiveView({ archive, theme, onToggle }: { archive: ArchiveLayo
       ]}
     >
       <Icon name="Archive" size={14} color={c.foregroundMuted} />
-      <Text style={{ color: c.foregroundMuted, fontSize: 13.5, fontWeight: "600" }}>归档区</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 13.5, fontWeight: "600" }}>{L("Archive", "归档区")}</Text>
       <Icon name={archive.open ? "ChevronDown" : "ChevronRight"} size={14} color={c.foregroundMuted} />
-      <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{archive.count} 个已归档工作区</Text>
+      <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+        {L(`${archive.count} archived workspace${archive.count === 1 ? "" : "s"}`, `${archive.count} 个已归档工作区`)}
+      </Text>
     </Pressable>
   );
 }

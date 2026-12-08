@@ -48,6 +48,7 @@ import {
   type DockItemKind,
 } from "./floating-chrome";
 import { ConnectingBanner, MultiSelectBar } from "./freeform-tools";
+import { cardKindMeta, swatchLabel, useLang } from "./i18n";
 import { ImportWizard } from "./import-wizard";
 import { InboxDrawer, type InboxTab } from "./inbox-drawer";
 import {
@@ -65,7 +66,7 @@ import { NoteMarkdown } from "./note-markdown";
 import { CompactFocusView, OutlineView } from "./outline-view";
 import type { PermissionRespondHandler } from "./permission-banner";
 import { ProjectSettingsModal } from "./settings-screen";
-import { CARD_COLORS, CARD_KIND_META, cardSwatch, withAlpha } from "./theme-tokens";
+import { CARD_COLORS, cardSwatch, withAlpha } from "./theme-tokens";
 import { TodoHubDrawer } from "./todo-drawer";
 import { useBoard } from "./use-board";
 import { Viewport, type CanvasToolMode, type ViewportHandle, type ViewState, type ZoomLevel } from "./viewport";
@@ -191,6 +192,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const projectId = params.projectId ?? "";
     const c = theme.colors;
     const toast = useToast();
+    const { isZh } = useLang();
+    const L = useCallback(<T,>(en: T, zh: T): T => (isZh ? zh : en), [isZh]);
 
     const viewport = useRef<ViewportHandle>(null);
     const [viewMode, setViewMode] = useState<"canvas" | "outline">("canvas");
@@ -255,7 +258,14 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           setMaster(m);
           setMasterError(null);
         })
-        .catch((e: unknown) => setMasterError(`编排模块不可用：${e instanceof Error ? e.message : String(e)}`));
+        .catch((e: unknown) =>
+          setMasterError(
+            L(
+              `Orchestration unavailable: ${e instanceof Error ? e.message : String(e)}`,
+              `编排模块不可用：${e instanceof Error ? e.message : String(e)}`,
+            ),
+          ),
+        );
       getSidecar({ projectId })
         .then((s) => setSidecar(s))
         .catch(() => undefined);
@@ -265,7 +275,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           setInboxUnread(res.unreadCount);
         })
         .catch(() => undefined);
-    }, [projectId, getMaster, getSidecar, getInbox]);
+    }, [projectId, getMaster, getSidecar, getInbox, L]);
 
     const handleRealtimeEvent = useCallback(
       (event: BoardEvent) => {
@@ -404,9 +414,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const openAgentFullscreen = useCallback(
       (agentId: string) => {
         if (navigation) navigation.openAgent({ agentId, serverId: host.id });
-        else toast.show("当前 Paseo 版本不支持从插件跳转");
+        else toast.show(L("This Paseo version does not support opening agents from plugins", "当前 Paseo 版本不支持从插件跳转"));
       },
-      [navigation, host.id, toast],
+      [navigation, host.id, toast, L],
     );
 
     // Clicking an agent opens the right-side Cockpit Chat Drawer on desktop so you stay on the canvas!
@@ -418,20 +428,22 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     }, []);
 
     const openWorkspace = useCallback((workspaceId: string) => navigation?.openWorkspace({ workspaceId, serverId: host.id }), [navigation, host.id]);
-    const openUrl = useCallback((url: string) => void openExternalUrl(url).catch(() => toast.error("无法打开链接")), [toast]);
+    const openUrl = useCallback((url: string) => void openExternalUrl(url).catch(() => toast.error(L("Unable to open link", "无法打开链接"))), [toast, L]);
 
     const handleRespondPermission: PermissionRespondHandler = useCallback(
       async ({ agentId, requestId, behavior, selectedActionId }) => {
         try {
           const res = await respondPermission({ projectId, agentId, requestId, behavior, selectedActionId });
-          toast.show(res.message ?? (res.ok ? "已处理权限请求" : "处理失败"), { variant: res.ok ? "success" : "warning" });
+          toast.show(res.message ?? (res.ok ? L("Permission request handled", "已处理权限请求") : L("Failed to handle request", "处理失败")), {
+            variant: res.ok ? "success" : "warning",
+          });
           refresh();
           refreshOrchestration();
         } catch (e) {
-          toast.error(`权限处理失败：${e instanceof Error ? e.message : String(e)}`);
+          toast.error(L(`Permission response failed: ${e instanceof Error ? e.message : String(e)}`, `权限处理失败：${e instanceof Error ? e.message : String(e)}`));
         }
       },
-      [projectId, respondPermission, toast, refresh, refreshOrchestration],
+      [projectId, respondPermission, toast, refresh, refreshOrchestration, L],
     );
 
     const onStartMaster = useCallback(() => {
@@ -446,9 +458,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         })
         .catch((e: unknown) => {
           setMasterBusy(false);
-          setMasterError(`启动失败：${e instanceof Error ? e.message : String(e)}`);
+          setMasterError(L(`Failed to start: ${e instanceof Error ? e.message : String(e)}`, `启动失败：${e instanceof Error ? e.message : String(e)}`));
         });
-    }, [projectId, startMaster, openAgentDrawer, refresh]);
+    }, [projectId, startMaster, openAgentDrawer, refresh, L]);
 
     const onMasterOrganize = useCallback(() => {
       setMasterBusy(true);
@@ -460,9 +472,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         })
         .catch((e: unknown) => {
           setMasterBusy(false);
-          toast.error(`整理失败：${e instanceof Error ? e.message : String(e)}`);
+          toast.error(L(`Organize failed: ${e instanceof Error ? e.message : String(e)}`, `整理失败：${e instanceof Error ? e.message : String(e)}`));
         });
-    }, [projectId, organizeMaster, toast, refreshOrchestration]);
+    }, [projectId, organizeMaster, toast, refreshOrchestration, L]);
 
     const onRunSidecar = useCallback(() => {
       setSidecarBusy(true);
@@ -474,9 +486,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         })
         .catch((e: unknown) => {
           setSidecarBusy(false);
-          toast.error(`巡检失败：${e instanceof Error ? e.message : String(e)}`);
+          toast.error(L(`Patrol failed: ${e instanceof Error ? e.message : String(e)}`, `巡检失败：${e instanceof Error ? e.message : String(e)}`));
         });
-    }, [projectId, runSidecarNow, toast, refreshOrchestration]);
+    }, [projectId, runSidecarNow, toast, refreshOrchestration, L]);
 
     // ---------- Freeform Connectors ----------
 
@@ -496,17 +508,17 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           if (dup) return b;
           const next: Connector = { id: newId("ln"), from, to: target, kind: "custom", label: null };
           return { ...b, connectors: [...existing, next] };
-        }, "添加连线");
+        }, L("Add connector", "添加连线"));
       },
-      [connectingFrom, update],
+      [connectingFrom, update, L],
     );
 
     const deleteConnector = useCallback(
       (connectorId: string) => {
-        update((b) => ({ ...b, connectors: (b.connectors ?? []).filter((x) => x.id !== connectorId) }), "删除连线");
+        update((b) => ({ ...b, connectors: (b.connectors ?? []).filter((x) => x.id !== connectorId) }), L("Delete connector", "删除连线"));
         setSelectedConnectorId((cur) => (cur === connectorId ? null : cur));
       },
-      [update],
+      [update, L],
     );
 
     // ---------- Marquee Multi-Select & Batch Operations ----------
@@ -532,10 +544,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         const now = new Date().toISOString();
         update(
           (b) => ({ ...b, cards: b.cards.map((x) => (picked.has(x.id) ? { ...x, color, updatedAt: now } : x)) }),
-          `批量更改 ${picked.size} 张卡片颜色`,
+          L(`Recolor ${picked.size} card${picked.size === 1 ? "" : "s"}`, `批量更改 ${picked.size} 张卡片颜色`),
         );
       },
-      [multiCards, update],
+      [multiCards, update, L],
     );
 
     const batchDeleteCards = useCallback(() => {
@@ -549,10 +561,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             (ln) => !(ln.from.type === "card" && picked.has(ln.from.id)) && !(ln.to.type === "card" && picked.has(ln.to.id)),
           ),
         }),
-        `批量删除 ${picked.size} 张卡片`,
+        L(`Delete ${picked.size} card${picked.size === 1 ? "" : "s"}`, `批量删除 ${picked.size} 张卡片`),
       );
       setMultiCards([]);
-    }, [multiCards, update]);
+    }, [multiCards, update, L]);
 
     const alignSelected = useCallback(
       (mode: "left" | "top" | "stack") => {
@@ -613,9 +625,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             }
           }
           return { ...b, regions: nextRegions, cards: nextCards };
-        }, mode === "left" ? "左对齐元素" : mode === "top" ? "顶对齐元素" : "纵排整理元素");
+        }, mode === "left" ? L("Align left", "左对齐元素") : mode === "top" ? L("Align top", "顶对齐元素") : L("Stack vertically", "纵排整理元素"));
       },
-      [multiCards, multiRegions, update],
+      [multiCards, multiRegions, update, L],
     );
 
     const groupSelectedRegions = useCallback(() => {
@@ -639,7 +651,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         const current = layoutRef.current;
         if (!current) return;
         if (key === "ctrl") {
-          update((b) => ({ ...b, ctrlPos: clampPoint({ x: current.ctrl.x + delta.x, y: current.ctrl.y + delta.y }) }), "移动控制区");
+          update((b) => ({ ...b, ctrlPos: clampPoint({ x: current.ctrl.x + delta.x, y: current.ctrl.y + delta.y }) }), L("Move control zone", "移动控制区"));
           return;
         }
         if (key.startsWith("sec:")) {
@@ -649,7 +661,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           const pos = clampPoint({ x: sec.rect.x + delta.x, y: sec.rect.y + delta.y });
           update(
             (b) => ({ ...b, sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos } : s)) }),
-            `移动分区「${sec.section.title}」`,
+            L(`Move section "${sec.section.title}"`, `移动分区「${sec.section.title}」`),
           );
           return;
         }
@@ -660,7 +672,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           const pos = clampPoint({ x: region.rect.x + delta.x, y: region.rect.y + delta.y });
           update(
             (b) => ({ ...b, regions: { ...b.regions, [id]: { pos, collapsed: b.regions[id]?.collapsed ?? false } } }),
-            `移动「${region.workspace.name}」`,
+            L(`Move "${region.workspace.name}"`, `移动「${region.workspace.name}」`),
           );
           return;
         }
@@ -671,11 +683,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           const target = placeCard(current, world, placed.card.kind);
           update(
             (b) => ({ ...b, cards: b.cards.map((x) => (x.id === placed.card.id ? { ...x, ...target, updatedAt: new Date().toISOString() } : x)) }),
-            "移动卡片",
+            L("Move card", "移动卡片"),
           );
         }
       },
-      [update],
+      [update, L],
     );
 
     // Draft new card dialog (no ghost card saved if user cancels!).
@@ -757,36 +769,36 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       (cardId: string, text: string) =>
         update(
           (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, text, updatedAt: new Date().toISOString() } : x)) }),
-          "编辑卡片内容",
+          L("Edit card content", "编辑卡片内容"),
         ),
-      [update],
+      [update, L],
     );
 
     const resizeCard = useCallback(
       (cardId: string, size: { w: number; h: number }) =>
         update(
           (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, size, updatedAt: new Date().toISOString() } : x)) }),
-          "调整卡片大小",
+          L("Resize card", "调整卡片大小"),
         ),
-      [update],
+      [update, L],
     );
 
     const toggleDone = useCallback(
       (cardId: string) =>
         update(
           (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, done: !x.done, updatedAt: new Date().toISOString() } : x)) }),
-          "勾选待办",
+          L("Toggle todo", "勾选待办"),
         ),
-      [update],
+      [update, L],
     );
 
     const recolorCard = useCallback(
       (cardId: string, color: CardColor) =>
         update(
           (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, color, updatedAt: new Date().toISOString() } : x)) }),
-          "更改卡片颜色",
+          L("Recolor card", "更改卡片颜色"),
         ),
-      [update],
+      [update, L],
     );
 
     const duplicateCard = useCallback(
@@ -803,10 +815,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           createdAt: now,
           updatedAt: now,
         };
-        update((b) => ({ ...b, cards: [...b.cards, copy] }), "复制卡片");
+        update((b) => ({ ...b, cards: [...b.cards, copy] }), L("Duplicate card", "复制卡片"));
         setSelectedCardId(copy.id);
       },
-      [board, update],
+      [board, update, L],
     );
 
     const detachCard = useCallback(
@@ -821,10 +833,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               x.id === cardId ? { ...x, workspaceId: null, pos: worldPos, updatedAt: new Date().toISOString() } : x,
             ),
           }),
-          "移出工作区",
+          L("Detach from workspace", "移出工作区"),
         );
       },
-      [update],
+      [update, L],
     );
 
     const deleteCard = useCallback(
@@ -837,11 +849,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               (ln) => !(ln.from.type === "card" && ln.from.id === cardId) && !(ln.to.type === "card" && ln.to.id === cardId),
             ),
           }),
-          "删除卡片",
+          L("Delete card", "删除卡片"),
         );
         setSelectedCardId((cur) => (cur === cardId ? null : cur));
       },
-      [update],
+      [update, L],
     );
 
     // Region & Section actions
@@ -855,9 +867,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       (id: string) =>
         update(
           (b) => ({ ...b, regions: { ...b.regions, [id]: { pos: null, collapsed: b.regions[id]?.collapsed ?? false } } }),
-          "取消固定工作区",
+          L("Unpin workspace", "取消固定工作区"),
         ),
-      [update],
+      [update, L],
     );
 
     const toggleSection = useCallback(
@@ -944,7 +956,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 [wsId]: { pos: regionState?.pos ?? null, collapsed: false },
               },
             };
-            update(() => nextBoard, "展开工作区以定位待办");
+            update(() => nextBoard, L("Expand workspace to locate todo", "展开工作区以定位待办"));
             const nextLayout = computeLayout(nextBoard, snapshot, { expandedArchivedWs });
             const revealed = nextLayout.cards.find((c) => c.card.id === cardId);
             if (revealed) {
@@ -957,10 +969,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             focusRectOnCanvas(reg.rect, cardId);
             return;
           }
-          toast.show("该待办所属工作区当前未加入画布", { variant: "info" });
+          toast.show(L("This todo's workspace is not currently on the canvas", "该待办所属工作区当前未加入画布"), { variant: "info" });
         }
       },
-      [board, snapshot, expandedArchivedWs, focusRectOnCanvas, update, toast],
+      [board, snapshot, expandedArchivedWs, focusRectOnCanvas, update, toast, L],
     );
 
     const toggleNoteTaskDone = useCallback(
@@ -973,10 +985,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               c.id === cardId ? { ...c, text: toggleMarkdownTaskLine(c.text, lineIndex), updatedAt: now } : c,
             ),
           }),
-          "切换便签任务",
+          L("Toggle note task", "切换便签任务"),
         );
       },
-      [update],
+      [update, L],
     );
 
     const jumpToNeeds = useCallback(() => {
@@ -994,9 +1006,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
             sections: b.sections?.map((s) => ({ ...s, pos: null })),
           }),
-          "整理全部",
+          L("Tidy all", "整理全部"),
         ),
-      [update],
+      [update, L],
     );
 
     // Desktop keyboard shortcuts (isolated in client/web.ts).
@@ -1040,8 +1052,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       clearAllSelections,
     ]);
 
-    if (!projectId) return <Message theme={theme} text="缺少项目参数，请从项目列表进入。" />;
-    if (!board || !snapshot || !layout) return error ? <Message theme={theme} text={`加载失败：${error}`} /> : <Loading />;
+    if (!projectId) return <Message theme={theme} text={L("Missing project parameter. Please open from the project list.", "缺少项目参数，请从项目列表进入。")} />;
+    if (!board || !snapshot || !layout) return error ? <Message theme={theme} text={L(`Failed to load: ${error}`, `加载失败：${error}`)} /> : <Loading />;
 
     const stats = {
       regions: layout.regions.filter((r) => !r.workspace.archived).length,
@@ -1228,7 +1240,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   sidecar={sidecar}
                   sidecarBusy={sidecarBusy}
                   onDrop={onDrop}
-                  onUnpin={() => update((b) => ({ ...b, ctrlPos: null }), "取消固定控制区")}
+                  onUnpin={() => update((b) => ({ ...b, ctrlPos: null }), L("Unpin control zone", "取消固定控制区"))}
                   onOpenSettings={() => setSettingsOpen(true)}
                   onImport={() => setWizardOpen(true)}
                   onStartMaster={onStartMaster}
@@ -1270,7 +1282,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             <FloatingTopBar
               theme={theme}
               compact={hostLayout.compact}
-              projectName={snapshot.project?.name ?? "项目"}
+              projectName={snapshot.project?.name ?? L("Project", "项目")}
               viewMode={viewMode}
               onChangeViewMode={setViewMode}
               toolMode={toolMode}
@@ -1412,7 +1424,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 onRevert={revert}
                 onRevertBatch={(batchId) => {
                   revertBatch(batchId);
-                  toast.show("已撤销整批画布变更", { variant: "success" });
+                  toast.show(L("Reverted batch canvas changes", "已撤销整批画布变更"), { variant: "success" });
                 }}
                 onOpenLog={() => {
                   setChatAgentId(null);
@@ -1483,11 +1495,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               }}
               onRevertLog={(logId) => {
                 revert(logId);
-                toast.show("已撤销该操作", { variant: "success" });
+                toast.show(L("Reverted action", "已撤销该操作"), { variant: "success" });
               }}
               onRevertBatch={(batchId) => {
                 revertBatch(batchId);
-                toast.show("已撤销整批操作", { variant: "success" });
+                toast.show(L("Reverted batch actions", "已撤销整批操作"), { variant: "success" });
               }}
               onRunSidecar={onRunSidecar}
             />
@@ -1543,7 +1555,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           open={settingsOpen}
           theme={theme}
           projectId={projectId}
-          projectName={snapshot.project?.name ?? "项目"}
+          projectName={snapshot.project?.name ?? L("Project", "项目")}
           onClose={() => setSettingsOpen(false)}
           onChanged={refreshOrchestration}
         />
@@ -1559,24 +1571,24 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             if (!board.importOffered) update((b) => ({ ...b, importOffered: true }));
           }}
           onImport={(next: Board, count: number) => {
-            update(() => next, `导入 ${count} 个工作区`);
+            update(() => next, L(`Import ${count} workspace${count === 1 ? "" : "s"}`, `导入 ${count} 个工作区`));
             setWizardOpen(false);
-            toast.show(`已导入 ${count} 个工作区，可随时撤销`, { variant: "success" });
+            toast.show(L(`Imported ${count} workspace${count === 1 ? "" : "s"} (undoable)`, `已导入 ${count} 个工作区，可随时撤销`), { variant: "success" });
             setTimeout(() => viewport.current?.fit(computeLayout(next, snapshot).bounds), 80);
           }}
         />
 
         {/* Compact Add Sheet */}
-        <Modal title="添加到画布" open={compactAddOpen} onOpenChange={setCompactAddOpen}>
+        <Modal title={L("Add to canvas", "添加到画布")} open={compactAddOpen} onOpenChange={setCompactAddOpen}>
           <Modal.Content contentContainerStyle={{ padding: 16, gap: 8 }}>
             {(
               [
-                { kind: "workspace", icon: "FolderPlus", label: "新建工作区", hint: "在项目目录中创建 Paseo 工作区" },
-                { kind: "note", icon: "StickyNote", label: "新建便签", hint: "支持 Markdown 的彩色便签" },
-                { kind: "todo", icon: "CheckSquare", label: "新建待办", hint: "可勾选任务项" },
-                { kind: "link", icon: "Link2", label: "新建链接", hint: "外部文档或 PR 地址" },
-                { kind: "file", icon: "FileText", label: "新建文件卡片", hint: "标注关键代码或数据文件" },
-                { kind: "section", icon: "Layers", label: "新建主题分区", hint: "将多个工作区按主题归组" },
+                { kind: "workspace", icon: "FolderPlus", label: L("New workspace", "新建工作区"), hint: L("Create a Paseo workspace in this project", "在项目目录中创建 Paseo 工作区") },
+                { kind: "note", icon: "StickyNote", label: L("New note", "新建便签"), hint: L("Colored sticky note with Markdown support", "支持 Markdown 的彩色便签") },
+                { kind: "todo", icon: "CheckSquare", label: L("New todo", "新建待办"), hint: L("Checkable task item", "可勾选任务项") },
+                { kind: "link", icon: "Link2", label: L("New link", "新建链接"), hint: L("External doc or PR URL", "外部文档或 PR 地址") },
+                { kind: "file", icon: "FileText", label: L("New file card", "新建文件卡片"), hint: L("Pin key code or data files", "标注关键代码或数据文件") },
+                { kind: "section", icon: "Layers", label: L("New topic section", "新建主题分区"), hint: L("Group multiple workspaces by topic", "将多个工作区按主题归组") },
               ] as const
             ).map((item) => (
               <Pressable
@@ -1608,23 +1620,25 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         </Modal>
 
         {/* Compact Organize Sheet */}
-        <Modal title="整理画布" open={compactOrganizeOpen} onOpenChange={setCompactOrganizeOpen}>
+        <Modal title={L("Organize canvas", "整理画布")} open={compactOrganizeOpen} onOpenChange={setCompactOrganizeOpen}>
           <Modal.Content contentContainerStyle={{ padding: 16, gap: 8 }}>
             {[
-              { label: "自动对齐全部工作区", hint: "取消工作区固定", run: tidyAll },
+              { label: L("Auto-align all workspaces", "自动对齐全部工作区"), hint: L("Unpin all", "取消工作区固定"), run: tidyAll },
               {
-                label: board.collapseDone ? "展开已完成工作区" : "收起已完成工作区",
-                hint: board.collapseDone ? "已收起" : "展开中",
+                label: board.collapseDone ? L("Expand completed workspaces", "展开已完成工作区") : L("Collapse completed workspaces", "收起已完成工作区"),
+                hint: board.collapseDone ? L("Collapsed", "已收起") : L("Expanded", "展开中"),
                 run: () => update((b) => ({ ...b, collapseDone: !b.collapseDone })),
               },
               {
-                label: board.showArchived ? "隐藏归档区内容" : "显示归档区内容",
-                hint: board.showArchived ? "显示中" : "已折叠",
+                label: board.showArchived ? L("Hide archive contents", "隐藏归档区内容") : L("Show archive contents", "显示归档区内容"),
+                hint: board.showArchived ? L("Shown", "显示中") : L("Collapsed", "已折叠"),
                 run: () => update((b) => ({ ...b, showArchived: !b.showArchived })),
               },
-              ...(tray.length ? [{ label: `导入已有工作区 (${tray.length})`, hint: "从项目导入", run: () => setWizardOpen(true) }] : []),
-              { label: "让 Master 按主题整理", hint: "可整批撤销", run: onMasterOrganize },
-              { label: "重置全部布局", hint: "需确认", danger: true, run: () => setDialog({ kind: "reset" }) },
+              ...(tray.length
+                ? [{ label: L(`Import existing workspaces (${tray.length})`, `导入已有工作区 (${tray.length})`), hint: L("From project", "从项目导入"), run: () => setWizardOpen(true) }]
+                : []),
+              { label: L("Ask Master to organize by topic", "让 Master 按主题整理"), hint: L("Batch undoable", "可整批撤销"), run: onMasterOrganize },
+              { label: L("Reset all layouts", "重置全部布局"), hint: L("Confirmation required", "需确认"), danger: true, run: () => setDialog({ kind: "reset" }) },
             ].map((opt) => (
               <Pressable
                 key={opt.label}
@@ -1655,16 +1669,18 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         <Modal
           title={
             dialog.kind === "card"
-              ? `${dialog.cardId ? "编辑" : "新建"}${CARD_KIND_META[dialog.cardKind].label}`
+              ? dialog.cardId
+                ? L(`Edit ${cardKindMeta(dialog.cardKind, isZh).label}`, `编辑${cardKindMeta(dialog.cardKind, isZh).label}`)
+                : L(`New ${cardKindMeta(dialog.cardKind, isZh).label}`, `新建${cardKindMeta(dialog.cardKind, isZh).label}`)
               : dialog.kind === "workspace"
-                ? "新建工作区"
+                ? L("New workspace", "新建工作区")
                 : dialog.kind === "section"
                   ? dialog.sectionId
-                    ? "编辑主题分区"
-                    : "新建主题分区"
+                    ? L("Edit topic section", "编辑主题分区")
+                    : L("New topic section", "新建主题分区")
                   : dialog.kind === "dispatch"
-                    ? "派发新任务"
-                    : "重置全部布局"
+                    ? L("Dispatch new task", "派发新任务")
+                    : L("Reset all layouts", "重置全部布局")
           }
           open={dialog.kind !== "none"}
           onOpenChange={(o) => !o && setDialog({ kind: "none" })}
@@ -1673,11 +1689,17 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             {dialog.kind === "card" ? (
               <CardDialogBody theme={theme} dialog={dialog} onChange={setDialog} />
             ) : dialog.kind === "workspace" ? (
-              <Field theme={theme} label={`在 ${snapshot.project?.name ?? "项目"} 目录下创建一个新的 Paseo 工作区，并以工作区框出现在画布上。`}>
+              <Field
+                theme={theme}
+                label={L(
+                  `Create a new Paseo workspace under ${snapshot.project?.name ?? "project"} and place it on the canvas.`,
+                  `在 ${snapshot.project?.name ?? "项目"} 目录下创建一个新的 Paseo 工作区，并以工作区框出现在画布上。`,
+                )}
+              >
                 <TextInput
                   autoFocus
                   value={dialog.title}
-                  placeholder="工作区名称，例如：混合页实验"
+                  placeholder={L("Workspace name, e.g. Hybrid page experiment", "工作区名称，例如：混合页实验")}
                   placeholderTextColor={c.foregroundMuted}
                   onChangeText={(title) => setDialog({ ...dialog, title })}
                   style={inputStyle(theme)}
@@ -1689,7 +1711,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               <DispatchDialogBody theme={theme} dialog={dialog} workspaces={liveWorkspaces} onChange={setDialog} />
             ) : dialog.kind === "reset" ? (
               <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>
-                取消所有工作区、主题分区与控制区的固定位置，全部恢复自动分带排列。所有卡片内容与归属保持不变，操作可撤销。
+                {L(
+                  "Unpin all workspaces, topic sections, and the Control Zone, restoring automatic band layout. All card contents and assignments stay intact, and this can be undone.",
+                  "取消所有工作区、主题分区与控制区的固定位置，全部恢复自动分带排列。所有卡片内容与归属保持不变，操作可撤销。",
+                )}
               </Text>
             ) : null}
 
@@ -1699,7 +1724,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   <ActionButton
                     theme={theme}
                     danger
-                    label="删除"
+                    label={L("Delete", "删除")}
                     onPress={() => {
                       deleteCard(dialog.cardId!);
                       setDialog({ kind: "none" });
@@ -1712,17 +1737,17 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   <ActionButton
                     theme={theme}
                     danger
-                    label="解散分区"
+                    label={L("Dissolve section", "解散分区")}
                     onPress={() => {
                       const removeId = dialog.sectionId!;
-                      update((b) => ({ ...b, sections: (b.sections ?? []).filter((s) => s.id !== removeId) }), "解散主题分区");
+                      update((b) => ({ ...b, sections: (b.sections ?? []).filter((s) => s.id !== removeId) }), L("Dissolve section", "解散主题分区"));
                       setDialog({ kind: "none" });
                     }}
                   />
                 </View>
               ) : null}
 
-              <ActionButton theme={theme} label="取消" onPress={() => setDialog({ kind: "none" })} />
+              <ActionButton theme={theme} label={L("Cancel", "取消")} onPress={() => setDialog({ kind: "none" })} />
               <ActionButton
                 theme={theme}
                 primary
@@ -1740,15 +1765,15 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 label={
                   dialog.kind === "workspace"
                     ? dialog.busy
-                      ? "创建中…"
-                      : "创建"
+                      ? L("Creating…", "创建中…")
+                      : L("Create", "创建")
                     : dialog.kind === "dispatch"
                       ? dialog.busy
-                        ? "派发中…"
-                        : "派发任务"
+                        ? L("Dispatching…", "派发中…")
+                        : L("Dispatch task", "派发任务")
                       : dialog.kind === "reset"
-                        ? "确认重置"
-                        : "保存"
+                        ? L("Confirm reset", "确认重置")
+                        : L("Save", "保存")
                 }
                 onPress={() => {
                   if (dialog.kind === "card") {
@@ -1774,7 +1799,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                               : x,
                           ),
                         }),
-                        "编辑卡片",
+                        L("Edit card", "编辑卡片"),
                       );
                     } else {
                       const created: Card = {
@@ -1794,7 +1819,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         createdAt: now,
                         updatedAt: now,
                       };
-                      update((b) => ({ ...b, cards: [...b.cards, created] }), `新建${CARD_KIND_META[dialog.cardKind].label}`);
+                      update(
+                        (b) => ({ ...b, cards: [...b.cards, created] }),
+                        L(`New ${cardKindMeta(dialog.cardKind, isZh).label}`, `新建${cardKindMeta(dialog.cardKind, isZh).label}`),
+                      );
                       setSelectedCardId(created.id);
                     }
                     setDialog({ kind: "none" });
@@ -1803,11 +1831,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     createWorkspace({ projectId, title: dialog.title.trim(), pos: dialog.pos })
                       .then(() => {
                         setDialog({ kind: "none" });
-                        toast.show("工作区已创建", { variant: "success" });
+                        toast.show(L("Workspace created", "工作区已创建"), { variant: "success" });
                         refresh();
                       })
                       .catch((e: unknown) => {
-                        toast.error(`创建失败：${e instanceof Error ? e.message : String(e)}`);
+                        toast.error(L(`Create failed: ${e instanceof Error ? e.message : String(e)}`, `创建失败：${e instanceof Error ? e.message : String(e)}`));
                         setDialog({ ...dialog, busy: false });
                       });
                   } else if (dialog.kind === "section") {
@@ -1824,7 +1852,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                               : { ...s, workspaceIds: s.workspaceIds.filter((wid) => !pickedSet.has(wid)) },
                           ),
                         }),
-                        `更新分区「${title}」`,
+                        L(`Update section "${title}"`, `更新分区「${title}」`),
                       );
                     } else {
                       const created: Section = {
@@ -1843,7 +1871,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                             created,
                           ],
                         }),
-                        `新建分区「${title}」`,
+                        L(`New section "${title}"`, `新建分区「${title}」`),
                       );
                     }
                     setDialog({ kind: "none" });
@@ -1864,7 +1892,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         refreshOrchestration();
                       })
                       .catch((e: unknown) => {
-                        toast.error(`派发失败：${e instanceof Error ? e.message : String(e)}`);
+                        toast.error(L(`Dispatch failed: ${e instanceof Error ? e.message : String(e)}`, `派发失败：${e instanceof Error ? e.message : String(e)}`));
                         setDialog({ ...dialog, busy: false });
                       });
                   } else if (dialog.kind === "reset") {
@@ -1875,7 +1903,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
                         sections: b.sections?.map((s) => ({ ...s, pos: null })),
                       }),
-                      "重置布局",
+                      L("Reset layout", "重置布局"),
                     );
                     setDialog({ kind: "none" });
                   }
@@ -1902,16 +1930,18 @@ function inputStyle(theme: PluginTheme) {
   };
 }
 
-const MD_SNIPPETS: readonly { label: string; insert: string; newline?: boolean }[] = [
-  { label: "H2", insert: "## ", newline: true },
-  { label: "B", insert: "**重点**" },
-  { label: "I", insert: "*斜体*" },
-  { label: "`码`", insert: "`code`" },
-  { label: "列表", insert: "- ", newline: true },
-  { label: "待办", insert: "- [ ] ", newline: true },
-  { label: "引用", insert: "> ", newline: true },
-  { label: "代码块", insert: "```\n\n```", newline: true },
-];
+function mdSnippets(L: <T>(en: T, zh: T) => T): readonly { label: string; insert: string; newline?: boolean }[] {
+  return [
+    { label: "H2", insert: "## ", newline: true },
+    { label: "B", insert: L("**bold**", "**重点**") },
+    { label: "I", insert: L("*italic*", "*斜体*") },
+    { label: L("`code`", "`码`"), insert: "`code`" },
+    { label: L("List", "列表"), insert: "- ", newline: true },
+    { label: L("Todo", "待办"), insert: "- [ ] ", newline: true },
+    { label: L("Quote", "引用"), insert: "> ", newline: true },
+    { label: L("Code block", "代码块"), insert: "```\n\n```", newline: true },
+  ];
+}
 
 function CardDialogBody({
   theme,
@@ -1923,10 +1953,12 @@ function CardDialogBody({
   onChange(d: Dialog): void;
 }) {
   const c = theme.colors;
-  const meta = CARD_KIND_META[dialog.cardKind];
+  const { isZh, L } = useLang();
+  const meta = cardKindMeta(dialog.cardKind, isZh);
   const [mdTab, setMdTab] = useState<"edit" | "preview">("edit");
   const isNote = dialog.cardKind === "note";
   const noteSwatch = cardSwatch(theme, dialog.color, "note");
+  const snippets = mdSnippets(L);
 
   const appendSnippet = (snippet: string, needsNewline?: boolean) => {
     const cur = dialog.text;
@@ -1939,6 +1971,7 @@ function CardDialogBody({
         <View style={{ flexDirection: "row", gap: 6 }}>
           {(["note", "todo", "link", "file"] as const).map((k) => {
             const on = dialog.cardKind === k;
+            const kindMeta = cardKindMeta(k, isZh);
             return (
               <Pressable
                 key={k}
@@ -1960,9 +1993,9 @@ function CardDialogBody({
                   webCursor("pointer"),
                 ]}
               >
-                <Icon name={CARD_KIND_META[k].icon} size={13} color={on ? c.accent : c.foregroundMuted} />
+                <Icon name={kindMeta.icon} size={13} color={on ? c.accent : c.foregroundMuted} />
                 <Text style={{ color: on ? c.accent : c.foregroundMuted, fontSize: 12, fontWeight: on ? "600" : "400" }}>
-                  {CARD_KIND_META[k].label}
+                  {kindMeta.label}
                 </Text>
               </Pressable>
             );
@@ -1970,10 +2003,10 @@ function CardDialogBody({
         </View>
       ) : null}
 
-      <Field theme={theme} label="标题（可选）">
+      <Field theme={theme} label={L("Title (optional)", "标题（可选）")}>
         <TextInput
           value={dialog.title}
-          placeholder="简短标题"
+          placeholder={L("Short title", "简短标题")}
           placeholderTextColor={c.foregroundMuted}
           onChangeText={(title) => onChange({ ...dialog, title })}
           style={inputStyle(theme)}
@@ -1981,12 +2014,12 @@ function CardDialogBody({
       </Field>
 
       {dialog.cardKind === "file" ? (
-        <Field theme={theme} label="文件路径">
+        <Field theme={theme} label={L("File path", "文件路径")}>
           <TextInput
             autoFocus
             autoCapitalize="none"
             value={dialog.filePath}
-            placeholder="例如：results/gnr_hash_v2.csv"
+            placeholder={L("e.g. results/gnr_hash_v2.csv", "例如：results/gnr_hash_v2.csv")}
             placeholderTextColor={c.foregroundMuted}
             onChangeText={(filePath) => onChange({ ...dialog, filePath })}
             style={inputStyle(theme)}
@@ -1997,12 +2030,14 @@ function CardDialogBody({
       {isNote ? (
         <View style={{ gap: 6 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>内容（支持 Markdown）</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+              {L("Content (Markdown supported)", "内容（支持 Markdown）")}
+            </Text>
             <View style={{ flexDirection: "row", backgroundColor: c.surface0, borderRadius: 7, padding: 2, borderWidth: 1, borderColor: c.border }}>
               {(
                 [
-                  { id: "edit", label: "编辑" },
-                  { id: "preview", label: "预览" },
+                  { id: "edit", label: L("Edit", "编辑") },
+                  { id: "preview", label: L("Preview", "预览") },
                 ] as const
               ).map((tab) => {
                 const on = mdTab === tab.id;
@@ -2033,7 +2068,7 @@ function CardDialogBody({
           {mdTab === "edit" ? (
             <>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-                {MD_SNIPPETS.map((s) => (
+                {snippets.map((s) => (
                   <Pressable
                     key={s.label}
                     accessibilityRole="button"
@@ -2083,13 +2118,18 @@ function CardDialogBody({
                   onToggleTask={(lineIndex) => onChange({ ...dialog, text: toggleMarkdownTaskLine(dialog.text, lineIndex) })}
                 />
               ) : (
-                <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>（暂无内容，切回「编辑」输入 Markdown）</Text>
+                <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>
+                  {L('(Nothing yet — switch back to "Edit" to write Markdown)', "（暂无内容，切回「编辑」输入 Markdown）")}
+                </Text>
               )}
             </View>
           )}
         </View>
       ) : (
-        <Field theme={theme} label={dialog.cardKind === "link" ? "说明" : dialog.cardKind === "file" ? "备注（可选）" : "内容"}>
+        <Field
+          theme={theme}
+          label={dialog.cardKind === "link" ? L("Description", "说明") : dialog.cardKind === "file" ? L("Notes (optional)", "备注（可选）") : L("Content", "内容")}
+        >
           <TextInput
             autoFocus={dialog.cardKind !== "file"}
             value={dialog.text}
@@ -2102,7 +2142,7 @@ function CardDialogBody({
       )}
 
       {dialog.cardKind === "link" ? (
-        <Field theme={theme} label="网址">
+        <Field theme={theme} label={L("URL", "网址")}>
           <TextInput
             value={dialog.url}
             autoCapitalize="none"
@@ -2135,11 +2175,11 @@ function CardDialogBody({
           >
             {dialog.done ? <Icon name="Check" size={11} color={c.accentForeground} /> : null}
           </View>
-          <Text style={{ color: c.foreground, fontSize: 13 }}>标记为已完成</Text>
+          <Text style={{ color: c.foreground, fontSize: 13 }}>{L("Mark as completed", "标记为已完成")}</Text>
         </Pressable>
       ) : null}
 
-      <Field theme={theme} label="卡片配色">
+      <Field theme={theme} label={L("Card color", "卡片配色")}>
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {CARD_COLORS.map((col) => {
             const sw = cardSwatch(theme, col, dialog.cardKind);
@@ -2165,7 +2205,7 @@ function CardDialogBody({
                 ]}
               >
                 <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: col === "default" ? c.foregroundMuted : sw.swatch }} />
-                <Text style={{ color: c.foreground, fontSize: 11 }}>{sw.label}</Text>
+                <Text style={{ color: c.foreground, fontSize: 11 }}>{swatchLabel(col, isZh)}</Text>
               </Pressable>
             );
           })}
@@ -2173,7 +2213,10 @@ function CardDialogBody({
       </Field>
 
       <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-        提示：选中便签/待办后双击可直接内联编辑，拖动右下角手柄可调整大小，点工具条连线图标可与其他元素建立自由连线。
+        {L(
+          "Tip: Double-click a selected note/todo to edit inline, drag the bottom-right handle to resize, or click the link icon on the toolbar to connect elements.",
+          "提示：选中便签/待办后双击可直接内联编辑，拖动右下角手柄可调整大小，点工具条连线图标可与其他元素建立自由连线。",
+        )}
       </Text>
     </View>
   );
@@ -2191,6 +2234,7 @@ function SectionDialogBody({
   onChange(d: Dialog): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const toggleWs = (id: string) => {
     const has = dialog.workspaceIds.includes(id);
     onChange({
@@ -2200,17 +2244,17 @@ function SectionDialogBody({
   };
   return (
     <View style={{ gap: 12 }}>
-      <Field theme={theme} label="分区名称">
+      <Field theme={theme} label={L("Section name", "分区名称")}>
         <TextInput
           autoFocus
           value={dialog.title}
-          placeholder="例如：ASPLOS 审稿修改"
+          placeholder={L("e.g. ASPLOS revision", "例如：ASPLOS 审稿修改")}
           placeholderTextColor={c.foregroundMuted}
           onChangeText={(title) => onChange({ ...dialog, title })}
           style={inputStyle(theme)}
         />
       </Field>
-      <Field theme={theme} label="分区色调">
+      <Field theme={theme} label={L("Section color", "分区色调")}>
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           {CARD_COLORS.map((col) => {
             const sw = cardSwatch(theme, col);
@@ -2236,16 +2280,18 @@ function SectionDialogBody({
                 ]}
               >
                 <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: col === "default" ? c.foregroundMuted : sw.swatch }} />
-                <Text style={{ color: c.foreground, fontSize: 11 }}>{sw.label}</Text>
+                <Text style={{ color: c.foreground, fontSize: 11 }}>{swatchLabel(col, isZh)}</Text>
               </Pressable>
             );
           })}
         </View>
       </Field>
-      <Field theme={theme} label={`包含工作区 (${dialog.workspaceIds.length})`}>
+      <Field theme={theme} label={L(`Included workspaces (${dialog.workspaceIds.length})`, `包含工作区 (${dialog.workspaceIds.length})`)}>
         <ScrollView style={{ maxHeight: 180, borderWidth: 1, borderColor: c.border, borderRadius: 10, backgroundColor: c.surface0 }}>
           {workspaces.length === 0 ? (
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 12 }}>当前没有可选的活跃工作区</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 12 }}>
+              {L("No active workspaces available", "当前没有可选的活跃工作区")}
+            </Text>
           ) : (
             workspaces.map((w) => {
               const on = dialog.workspaceIds.includes(w.id);
@@ -2299,13 +2345,14 @@ function DispatchDialogBody({
   onChange(d: Dialog): void;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   return (
     <View style={{ gap: 12 }}>
-      <Field theme={theme} label="派发方式">
+      <Field theme={theme} label={L("Dispatch mode", "派发方式")}>
         <View style={{ flexDirection: "row", gap: 8 }}>
           {[
-            { viaMaster: true, title: "通过 Master 编排", hint: "推荐 · 纳入全局追踪" },
-            { viaMaster: false, title: "直接启动 Main", hint: "立即创建并执行" },
+            { viaMaster: true, title: L("Orchestrate via Master", "通过 Master 编排"), hint: L("Recommended · Globally tracked", "推荐 · 纳入全局追踪") },
+            { viaMaster: false, title: L("Launch Main directly", "直接启动 Main"), hint: L("Create and run immediately", "立即创建并执行") },
           ].map((opt) => {
             const on = dialog.viaMaster === opt.viaMaster;
             return (
@@ -2334,7 +2381,7 @@ function DispatchDialogBody({
         </View>
       </Field>
 
-      <Field theme={theme} label="目标工作区">
+      <Field theme={theme} label={L("Target workspace", "目标工作区")}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
           <Pressable
             accessibilityRole="button"
@@ -2351,7 +2398,9 @@ function DispatchDialogBody({
               webCursor("pointer"),
             ]}
           >
-            <Text style={{ color: dialog.workspaceId === null ? c.accent : c.foregroundMuted, fontSize: 12 }}>+ 新建工作区</Text>
+            <Text style={{ color: dialog.workspaceId === null ? c.accent : c.foregroundMuted, fontSize: 12 }}>
+              {L("+ New workspace", "+ 新建工作区")}
+            </Text>
           </Pressable>
           {workspaces.map((w) => {
             const on = dialog.workspaceId === w.id;
@@ -2382,10 +2431,10 @@ function DispatchDialogBody({
       </Field>
 
       {!dialog.workspaceId ? (
-        <Field theme={theme} label="新工作区名称（可选）">
+        <Field theme={theme} label={L("New workspace name (optional)", "新工作区名称（可选）")}>
           <TextInput
             value={dialog.newWorkspaceTitle}
-            placeholder="留空则按任务标题自动命名"
+            placeholder={L("Leave blank to auto-name from task title", "留空则按任务标题自动命名")}
             placeholderTextColor={c.foregroundMuted}
             onChangeText={(newWorkspaceTitle) => onChange({ ...dialog, newWorkspaceTitle })}
             style={inputStyle(theme)}
@@ -2393,22 +2442,22 @@ function DispatchDialogBody({
         </Field>
       ) : null}
 
-      <Field theme={theme} label="任务标题（可选）">
+      <Field theme={theme} label={L("Task title (optional)", "任务标题（可选）")}>
         <TextInput
           value={dialog.title}
-          placeholder="例如：补充 NUMA 绑定对照实验"
+          placeholder={L("e.g. Add NUMA binding ablation", "例如：补充 NUMA 绑定对照实验")}
           placeholderTextColor={c.foregroundMuted}
           onChangeText={(title) => onChange({ ...dialog, title })}
           style={inputStyle(theme)}
         />
       </Field>
 
-      <Field theme={theme} label="任务说明">
+      <Field theme={theme} label={L("Task instructions", "任务说明")}>
         <TextInput
           autoFocus
           multiline
           value={dialog.task}
-          placeholder="写清目标、范围、完成标准与需要回报的内容…"
+          placeholder={L("Describe goal, scope, acceptance criteria, and expected report…", "写清目标、范围、完成标准与需要回报的内容…")}
           placeholderTextColor={c.foregroundMuted}
           onChangeText={(task) => onChange({ ...dialog, task })}
           style={[inputStyle(theme), { minHeight: 100, textAlignVertical: "top" as const }]}

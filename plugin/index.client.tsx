@@ -3,6 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createBoardScreen } from "./client/board-screen";
 import { createHomeScreen } from "./client/home-screen";
+import { messages } from "./client/i18n";
 import { InfiniPanelSettingsScreen } from "./client/settings-screen";
 import { prefsGetRpc } from "./shared/model";
 
@@ -20,22 +21,22 @@ export default function contribute(client: PluginClientContext) {
   }
 
   const cleanups = [
-    client.addScreen({ id: "home", title: "InfiniPanel", Component: createHomeScreen(openScreen) }),
+    client.addScreen({ id: "home", title: messages.message("appName"), Component: createHomeScreen(openScreen) }),
     client.addScreen({
       id: "board",
-      title: (params) => (params.name ? `${params.name} · 画布` : "InfiniPanel 画布"),
+      title: (params) => (params.name ? messages.message("boardTitleProject", { name: params.name }) : messages.message("boardTitle")),
       Component: createBoardScreen(openScreen),
     }),
     client.addSettingsScreen({
       id: "infinipanel-settings",
-      title: "InfiniPanel",
+      title: messages.message("appName"),
       icon: "LayoutDashboard",
       Component: InfiniPanelSettingsScreen,
     }),
-    client.addSidebarHeaderItem({ id: "infinipanel", title: "InfiniPanel", Component: InfiniPanelItem }),
+    client.addSidebarHeaderItem({ id: "infinipanel", title: messages.message("appName"), Component: InfiniPanelItem }),
     client.addCommandCenterItem({
       id: "open",
-      title: "打开 InfiniPanel",
+      title: messages.message("openCommand"),
       icon: "LayoutDashboard",
       keywords: ["canvas", "画布", "infinipanel", "freeform", "无边记"],
       context: "global",
@@ -43,7 +44,7 @@ export default function contribute(client: PluginClientContext) {
     }),
     client.addCommandCenterItem({
       id: "open-project",
-      title: "在画布中查看当前项目",
+      title: messages.message("openProjectCommand"),
       icon: "LayoutDashboard",
       keywords: ["canvas", "画布", "infinipanel"],
       context: "workspace",

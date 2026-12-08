@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { Board, Section, Snapshot } from "../shared/model";
 import { Dot } from "./elements";
+import { useLang } from "./i18n";
 import { applyImport } from "./import-logic";
 import { trayWorkspaces, workspaceTone } from "./layout";
 import { withAlpha } from "./theme-tokens";
@@ -59,6 +60,7 @@ export function ImportWizard({
   onImport(next: Board, count: number): void;
 }) {
   const c = theme.colors;
+  const { isZh, L } = useLang();
   const tray = useMemo(() => trayWorkspaces(board, snapshot), [board, snapshot]);
   const hasLive = useMemo(() => tray.some((w) => !w.archived && w.status !== "done"), [tray]);
 
@@ -119,7 +121,7 @@ export function ImportWizard({
     if (groupIntoSection && livePicked.length > 0) {
       const section: Section = {
         id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-        title: sectionTitle.trim() || "导入的工作区",
+        title: sectionTitle.trim() || L("Imported Workspaces", "导入的工作区"),
         color: "blue",
         workspaceIds: livePicked,
         collapsed: false,
@@ -131,10 +133,13 @@ export function ImportWizard({
   };
 
   return (
-    <Modal title="导入已有工作区" open={open} onOpenChange={(o) => !o && onClose()}>
+    <Modal title={L("Import Existing Workspaces", "导入已有工作区")} open={open} onOpenChange={(o) => !o && onClose()}>
       <Modal.Content scrollable={false} contentContainerStyle={{ gap: 12, padding: 16 }}>
         <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 17 }}>
-          这个项目还有 {tray.length} 个工作区尚未上画布。每个工作区会显示为一个工作区框，已归档的放入归档区，整次导入可一键撤销。
+          {L(
+            `${tray.length} ${tray.length === 1 ? "workspace in this project isn't" : "workspaces in this project aren't"} on the canvas yet. Each appears as a workspace frame, archived ones go to the Archive, and the whole import can be undone in one click.`,
+            `这个项目还有 ${tray.length} 个工作区尚未上画布。每个工作区会显示为一个工作区框，已归档的放入归档区，整次导入可一键撤销。`,
+          )}
         </Text>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 10, backgroundColor: c.surface0 }}>
@@ -142,7 +147,7 @@ export function ImportWizard({
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="按名称筛选…"
+            placeholder={L("Filter by name…", "按名称筛选…")}
             placeholderTextColor={c.foregroundMuted}
             style={{ flex: 1, color: c.foreground, fontSize: 12.5, paddingVertical: 7 }}
           />
@@ -150,39 +155,44 @@ export function ImportWizard({
 
         <View style={{ gap: 6 }}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, width: 36 }}>状态</Text>
-            <Chip theme={theme} label="进行中" on={status === "live"} onPress={() => setStatus("live")} />
-            <Chip theme={theme} label="已完成" on={status === "done"} onPress={() => setStatus("done")} />
-            <Chip theme={theme} label="已归档" on={status === "archived"} onPress={() => setStatus("archived")} />
-            <Chip theme={theme} label="全部" on={status === "all"} onPress={() => setStatus("all")} />
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, width: isZh ? 36 : 46 }}>{L("Status", "状态")}</Text>
+            <Chip theme={theme} label={L("Active", "进行中")} on={status === "live"} onPress={() => setStatus("live")} />
+            <Chip theme={theme} label={L("Done", "已完成")} on={status === "done"} onPress={() => setStatus("done")} />
+            <Chip theme={theme} label={L("Archived", "已归档")} on={status === "archived"} onPress={() => setStatus("archived")} />
+            <Chip theme={theme} label={L("All", "全部")} on={status === "all"} onPress={() => setStatus("all")} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 12, width: 36 }}>时间</Text>
-            <Chip theme={theme} label="全部" on={range === "all"} onPress={() => setRange("all")} />
-            <Chip theme={theme} label="最近 7 天" on={range === "7d"} onPress={() => setRange("7d")} />
-            <Chip theme={theme} label="最近 30 天" on={range === "30d"} onPress={() => setRange("30d")} />
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, width: isZh ? 36 : 46 }}>{L("Time", "时间")}</Text>
+            <Chip theme={theme} label={L("All", "全部")} on={range === "all"} onPress={() => setRange("all")} />
+            <Chip theme={theme} label={L("Last 7 days", "最近 7 天")} on={range === "7d"} onPress={() => setRange("7d")} />
+            <Chip theme={theme} label={L("Last 30 days", "最近 30 天")} on={range === "30d"} onPress={() => setRange("30d")} />
           </View>
         </View>
 
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
           <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>
-            已选 {picked.length} / {visible.length}
+            {L(`Selected ${picked.length} / ${visible.length}`, `已选 ${picked.length} / ${visible.length}`)}
           </Text>
           <Pressable
             accessibilityRole="button"
             onPress={() => setDeselected(allOn ? new Set(visible.map((w) => w.id)) : new Set())}
             style={webCursor("pointer")}
           >
-            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "500" }}>{allOn ? "全不选" : "全选"}</Text>
+            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "500" }}>
+              {allOn ? L("Deselect all", "全不选") : L("Select all", "全选")}
+            </Text>
           </Pressable>
         </View>
 
         <ScrollView style={{ maxHeight: 260, borderWidth: 1, borderColor: c.border, borderRadius: 11, backgroundColor: c.surface0 }}>
           {visible.length === 0 ? (
-            <Text style={{ padding: 18, color: c.foregroundMuted, fontSize: 12, textAlign: "center" }}>没有符合条件的工作区。</Text>
+            <Text style={{ padding: 18, color: c.foregroundMuted, fontSize: 12, textAlign: "center" }}>
+              {L("No matching workspaces.", "没有符合条件的工作区。")}
+            </Text>
           ) : (
             visible.map((w) => {
               const on = !deselected.has(w.id);
+              const count = agentCount.get(w.id) ?? 0;
               return (
                 <Pressable
                   key={w.id}
@@ -220,9 +230,9 @@ export function ImportWizard({
                   <Text numberOfLines={1} style={{ flex: 1, color: c.foreground, fontSize: 13 }}>
                     {w.name}
                   </Text>
-                  {w.archived ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>已归档</Text> : null}
-                  <Text style={{ color: c.foregroundMuted, fontSize: 11, width: 54, textAlign: "right" }}>
-                    {agentCount.get(w.id) ?? 0} agent
+                  {w.archived ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{L("Archived", "已归档")}</Text> : null}
+                  <Text style={{ color: c.foregroundMuted, fontSize: 11, minWidth: 56, textAlign: "right" }}>
+                    {L(`${count} ${count === 1 ? "agent" : "agents"}`, `${count} agent`)}
                   </Text>
                   <Text style={{ color: c.foregroundMuted, fontSize: 11, width: 40, textAlign: "right" }}>
                     {shortDate(w.lastActivityAt)}
@@ -255,13 +265,13 @@ export function ImportWizard({
             >
               {groupIntoSection ? <Icon name="Check" size={11} color={c.accentForeground} /> : null}
             </View>
-            <Text style={{ color: c.foreground, fontSize: 12.5 }}>导入后放进一个新建主题分区</Text>
+            <Text style={{ color: c.foreground, fontSize: 12.5 }}>{L("Group into a new section after import", "导入后放进一个新建主题分区")}</Text>
           </Pressable>
           {groupIntoSection ? (
             <TextInput
               value={sectionTitle}
               onChangeText={setSectionTitle}
-              placeholder="分区名称，例如：历史实验"
+              placeholder={L("Section name, e.g. Past experiments", "分区名称，例如：历史实验")}
               placeholderTextColor={c.foregroundMuted}
               style={{
                 borderWidth: 1,
@@ -279,7 +289,7 @@ export function ImportWizard({
 
         <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 10 }}>
           <Pressable accessibilityRole="button" onPress={onClose} style={[{ paddingHorizontal: 14, paddingVertical: 8 }, webCursor("pointer")]}>
-            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>{board.importOffered ? "取消" : "暂时跳过"}</Text>
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>{board.importOffered ? L("Cancel", "取消") : L("Skip for now", "暂时跳过")}</Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -296,7 +306,7 @@ export function ImportWizard({
             ]}
           >
             <Text style={{ color: picked.length ? c.accentForeground : c.foregroundMuted, fontSize: 13, fontWeight: "600" }}>
-              导入 {picked.length} 个
+              {L(`Import ${picked.length}`, `导入 ${picked.length} 个`)}
             </Text>
           </Pressable>
         </View>

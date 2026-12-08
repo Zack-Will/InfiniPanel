@@ -5,6 +5,7 @@ import { PanResponder, Platform, Pressable, Text, View } from "react-native";
 import type { AgentView } from "../shared/model";
 import { Dot } from "./agent-card";
 import { modelLabel } from "./format";
+import { useLang } from "./i18n";
 import { agentTone } from "./layout";
 import { ModelIcon } from "./model-icon";
 import { isReactComponent } from "./note-markdown";
@@ -41,6 +42,7 @@ export function AgentChatDrawer({
   onRespondPermission: PermissionRespondHandler;
 }) {
   const c = theme.colors;
+  const { L } = useLang();
   const glass = chromeSurface(theme);
   const [width, setWidth] = useState(() => clampDrawerWidth(rememberedWidth));
   const [resizing, setResizing] = useState(false);
@@ -119,10 +121,10 @@ export function AgentChatDrawer({
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 12 }}>
           <Icon name="Bot" size={28} color={c.foregroundMuted} />
           <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600", textAlign: "center" }}>
-            当前 Paseo 客户端版本不支持画布内嵌对话
+            {L("This Paseo client does not support embedded canvas chat", "当前 Paseo 客户端版本不支持画布内嵌对话")}
           </Text>
           <Text style={{ color: c.foregroundMuted, fontSize: 12.5, textAlign: "center" }}>
-            点击下方按钮跳转到 Paseo 原生对话标签页继续交互。
+            {L("Click below to open this agent in its native Paseo tab.", "点击下方按钮跳转到 Paseo 原生对话标签页继续交互。")}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -141,7 +143,9 @@ export function AgentChatDrawer({
             ]}
           >
             <Icon name="ArrowUpRight" size={14} color={c.accentForeground} />
-            <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600" }}>在原生对话页打开</Text>
+            <Text style={{ color: c.accentForeground, fontSize: 13, fontWeight: "600" }}>
+              {L("Open in native tab", "在原生对话页打开")}
+            </Text>
           </Pressable>
         </View>
       )}
@@ -150,7 +154,7 @@ export function AgentChatDrawer({
 
   if (compact) {
     return (
-      <Modal title={agent.title ?? "Agent 对话"} open={true} onOpenChange={(o) => !o && onClose()}>
+      <Modal title={agent.title ?? L("Agent Chat", "Agent 对话")} open={true} onOpenChange={(o) => !o && onClose()}>
         <Modal.Content scrollable={false} contentContainerStyle={{ flex: 1, minHeight: 420 }}>
           <View
             style={{
@@ -180,7 +184,7 @@ export function AgentChatDrawer({
               }}
               style={[{ flexDirection: "row", alignItems: "center", gap: 4 }, webCursor("pointer")]}
             >
-              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>全屏打开</Text>
+              <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("Full tab", "全屏打开")}</Text>
               <Icon name="ArrowUpRight" size={13} color={c.accent} />
             </Pressable>
           </View>
@@ -233,7 +237,7 @@ export function AgentChatDrawer({
           <Dot theme={theme} tone={tone} size={9} />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>
-              {agent.title ?? "未命名 agent"}
+              {agent.title ?? L("Untitled agent", "未命名 agent")}
             </Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
               <ModelIcon model={agent.model} provider={agent.provider} hostId={hostId} size={12} color={c.foregroundMuted} />
@@ -245,7 +249,7 @@ export function AgentChatDrawer({
           </View>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="在原生标签页全屏打开"
+            accessibilityLabel={L("Open full tab", "在原生标签页全屏打开")}
             onPress={() => onOpenFullscreen(agent.id)}
             style={(state) => {
               const hovered = (state as { hovered?: boolean }).hovered === true;
@@ -263,12 +267,12 @@ export function AgentChatDrawer({
               ];
             }}
           >
-            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>全屏</Text>
+            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("Expand", "全屏")}</Text>
             <Icon name="ArrowUpRight" size={12} color={c.accent} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="关闭对话抽屉"
+            accessibilityLabel={L("Close chat drawer", "关闭对话抽屉")}
             onPress={onClose}
             style={(state) => {
               const hovered = (state as { hovered?: boolean }).hovered === true;
@@ -307,7 +311,7 @@ export function AgentChatDrawer({
         ref={handleRef}
         {...resizeResponder.panHandlers}
         accessibilityRole="adjustable"
-        accessibilityLabel="拖动调整对话侧栏宽度，双击重置"
+        accessibilityLabel={L("Drag to resize chat drawer, double-click to reset", "拖动调整对话侧栏宽度，双击重置")}
         style={[
           {
             position: "absolute",
