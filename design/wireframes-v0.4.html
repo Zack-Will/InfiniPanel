@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InfiniPanel 示意图 v0.4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* 单一深色主题：贴近 Paseo 应用本身的外观，示意图读起来像真实界面 */
+  --bg: #12141a;
+  --canvas: #161920;
+  --surface: #1d2029;
+  --surface2: #262a35;
+  --border: #353b4a;
+  --fg: #e3e6ec;
+  --muted: #8a90a0;
+  --accent: #7aa2f7;
+  --run: #5fb3ff;
+  --need: #f0a35e;
+  --review: #4fd18b;
+  --done: #7d8496;
+  --fail: #f07178;
+  --font-body: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "IBM Plex Mono", "SF Mono", Menlo, monospace;
+  /* 版式：说明文字在左窄栏，示意图占满宽度，各视图纵向排列 */
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 14px; line-height: 1.5; }
+.page { max-width: 1320px; margin: 0 auto; padding: 32px 20px 64px; display: grid; gap: 48px; }
+header.top h1 { font-size: 26px; font-weight: 600; margin: 0 0 6px; text-wrap: balance; }
+header.top p { margin: 0; color: var(--muted); max-width: 68ch; }
+section.view { display: grid; gap: 14px; }
+section.view h2 { font-size: 18px; font-weight: 600; margin: 0; display: flex; gap: 10px; align-items: baseline; }
+section.view h2 .num { font-family: var(--font-mono); color: var(--accent); font-size: 14px; }
+.note { color: var(--muted); margin: 0; max-width: 80ch; }
+.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 24px; margin: 0; padding: 0; list-style: none; }
+.notes li { color: var(--muted); font-size: 13px; padding-left: 22px; position: relative; }
+.notes li b { color: var(--fg); font-weight: 500; }
+.notes li .k { position: absolute; left: 0; top: 1px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface2); color: var(--accent); font-family: var(--font-mono); font-size: 10px; display: grid; place-items: center; }
+.scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+
+/* ---------- 桌面画布 ---------- */
+.app { width: 1280px; display: grid; grid-template-columns: 52px 1fr; background: var(--bg); }
+.rail { border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 14px 0; }
+.rail i { width: 26px; height: 26px; border-radius: 7px; background: var(--surface2); display: block; }
+.rail i.on { background: var(--accent); opacity: .85; }
+.main { display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.toolbar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.toolbar .title { font-weight: 600; font-size: 15px; }
+.toolbar .host { font-family: var(--font-mono); font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; }
+.toolbar .spacer { flex: 1; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.seg span { padding: 3px 9px; color: var(--muted); }
+.seg span.on { background: var(--surface2); color: var(--fg); }
+.btn { border: 1px solid var(--border); border-radius: 7px; padding: 3px 10px; color: var(--fg); background: var(--surface); }
+.btn.primary { background: var(--accent); color: #0f1320; border-color: var(--accent); font-weight: 500; }
+.inbox { position: relative; }
+.badge { position: absolute; top: -7px; right: -7px; background: var(--need); color: #1a1209; font-size: 10px; font-weight: 600; border-radius: 9px; padding: 0 5px; }
+
+.canvas { position: relative; height: 780px; background-color: var(--canvas); background-image: radial-gradient(circle, #2a2f3b 1px, transparent 1.2px); background-size: 22px 22px; overflow: hidden; }
+.abs { position: absolute; }
+svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+.zone { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px; display: grid; gap: 8px; }
+.zone-h { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.pin { font-size: 11px; opacity: .8; }
+
+.card { background: var(--surface2); border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px; display: grid; gap: 3px; font-size: 12px; }
+.card .t { font-size: 13px; font-weight: 500; display: flex; gap: 6px; align-items: center; }
+.card .m { color: var(--muted); font-size: 11px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.chip { font-family: var(--font-mono); font-size: 10px; border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; color: var(--muted); }
+.role { font-family: var(--font-mono); font-size: 10px; border-radius: 5px; padding: 0 5px; background: #2e3550; color: var(--accent); }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.d-run { background: var(--run); box-shadow: 0 0 0 3px rgba(95,179,255,.18); }
+.d-need { background: var(--need); box-shadow: 0 0 0 3px rgba(240,163,94,.22); }
+.d-review { background: var(--review); }
+.d-done { background: var(--done); }
+.card.master { border-color: #4b5d93; }
+.card.sub { background: var(--surface); }
+.card.manual .t::after { content: "手动"; font-size: 10px; color: var(--muted); border: 1px dashed var(--border); border-radius: 5px; padding: 0 4px; margin-left: auto; }
+
+.section { border: 1.5px dashed #4a5268; border-radius: 18px; }
+.section > .sh { position: absolute; top: -11px; left: 16px; background: var(--canvas); padding: 0 8px; font-size: 13px; font-weight: 600; display: flex; gap: 8px; align-items: center; }
+.section > .sh .tg { color: var(--muted); font-weight: 400; }
+.capsule { border: 1.5px dashed #4a5268; border-radius: 22px; display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 12px; color: var(--muted); background: rgba(29,32,41,.6); }
+.capsule b { color: var(--fg); font-size: 13px; font-weight: 600; }
+.capsule .st { display: inline-flex; gap: 5px; align-items: center; }
+.capsule.alert { border-color: var(--need); box-shadow: 0 0 0 4px rgba(240,163,94,.10); }
+
+.frame { background: rgba(29,32,41,.92); border: 1px solid var(--border); border-radius: 12px; display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }
+.frame.need { border-color: var(--need); box-shadow: 0 0 0 4px rgba(240,163,94,.12); }
+.frame.donef { opacity: .78; }
+.fh { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 500; }
+.fh .iso { margin-left: auto; }
+.fb { position: relative; padding: 10px; }
+.ff { display: flex; gap: 12px; padding: 6px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+
+.free { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; font-size: 12px; display: grid; gap: 4px; }
+.free .kind { font-family: var(--font-mono); font-size: 10px; color: var(--muted); display: flex; gap: 6px; }
+.free.note { background: #2b2a22; border-color: #4a4630; }
+.free.todo .row { display: flex; gap: 6px; align-items: flex-start; }
+.box { width: 12px; height: 12px; border: 1.5px solid var(--muted); border-radius: 3px; flex: none; margin-top: 3px; }
+.box.ok { background: var(--review); border-color: var(--review); }
+.src { font-size: 10px; color: var(--need); border: 1px solid rgba(240,163,94,.4); border-radius: 5px; padding: 0 4px; }
+.byagent { font-size: 10px; color: var(--accent); }
+
+.toast { background: #222838; border: 1px solid #3b4664; border-radius: 9px; padding: 7px 12px; font-size: 12px; display: flex; gap: 12px; align-items: center; }
+.toast a { color: var(--accent); text-decoration: none; font-weight: 500; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
+.legend span { display: inline-flex; gap: 6px; align-items: center; }
+.ln { width: 26px; height: 0; border-top: 2px solid var(--muted); display: inline-block; }
+.ln.dash { border-top-style: dashed; border-color: var(--accent); }
+.ln.dot2 { border-top-style: dotted; border-color: var(--need); }
+
+.inbox-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 30px rgba(0,0,0,.35); padding: 10px; display: grid; gap: 6px; font-size: 12px; }
+.inbox-panel .ih { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.inbox-panel .it { display: flex; gap: 8px; align-items: flex-start; padding: 6px; border-radius: 7px; background: var(--surface2); }
+.inbox-panel .it small { color: var(--muted); display: block; }
+
+/* ---------- 手机 ---------- */
+.phones { display: flex; gap: 28px; padding: 24px; width: max-content; }
+.phone-wrap { display: grid; gap: 8px; justify-items: center; }
+.phone-wrap .cap { font-size: 13px; color: var(--muted); }
+.phone-wrap .cap b { color: var(--fg); font-weight: 500; }
+.phone { width: 300px; height: 620px; border: 8px solid #2c303b; border-radius: 38px; background: var(--canvas); position: relative; overflow: hidden; display: grid; grid-template-rows: 34px auto 1fr auto; }
+.notch { width: 90px; height: 20px; background: #2c303b; border-radius: 0 0 12px 12px; margin: 0 auto; }
+.ptop { display: flex; align-items: center; gap: 8px; padding: 4px 14px 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.ptop b { font-size: 15px; }
+.ptop .r { margin-left: auto; display: flex; gap: 6px; }
+.pbody { padding: 12px; display: grid; gap: 9px; align-content: start; overflow: hidden; position: relative; }
+.pbody.grid { background-image: radial-gradient(circle, #2a2f3b 1px, transparent 1.2px); background-size: 18px 18px; }
+.pcap { border: 1.5px dashed #4a5268; border-radius: 16px; padding: 8px 12px; display: grid; gap: 4px; background: rgba(29,32,41,.75); }
+.pcap .r1 { display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; }
+.pcap .r2 { display: flex; gap: 10px; font-size: 11px; color: var(--muted); }
+.pcap .r2 span { display: inline-flex; align-items: center; gap: 4px; }
+.pcap.alert { border-color: var(--need); }
+.pcap.ctrl { border-style: solid; border-color: #4b5d93; }
+.pfoot { border-top: 1px solid var(--border); display: flex; justify-content: space-around; padding: 8px 0 12px; font-size: 10px; color: var(--muted); }
+.pfoot span { display: grid; justify-items: center; gap: 3px; }
+.pfoot i { width: 18px; height: 18px; border-radius: 5px; background: var(--surface2); display: block; }
+.pfoot span.on { color: var(--accent); }
+.pfoot span.on i { background: var(--accent); }
+.mini { font-size: 11px; color: var(--muted); }
+.hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); background: #222838; border: 1px solid #3b4664; border-radius: 14px; padding: 3px 10px; font-size: 11px; white-space: nowrap; color: var(--fg); }
+.tree { display: grid; gap: 6px; }
+.tree .indent { margin-left: 16px; border-left: 1.5px solid var(--border); padding-left: 10px; display: grid; gap: 6px; }
+.back { color: var(--accent); }
+.outline { display: grid; gap: 2px; font-size: 12px; }
+.outline .o { display: flex; gap: 7px; align-items: center; padding: 5px 4px; border-radius: 6px; }
+.outline .o.l1 { font-weight: 600; font-size: 13px; padding-top: 9px; }
+.outline .o.l2 { padding-left: 16px; }
+.outline .o.l3 { padding-left: 30px; color: var(--muted); }
+.outline .o.l4 { padding-left: 44px; color: var(--muted); font-size: 11px; }
+.outline .o .cnt { margin-left: auto; font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+.sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--surface); border-top: 1px solid var(--border); border-radius: 16px 16px 0 0; padding: 8px 14px 14px; display: grid; gap: 6px; box-shadow: 0 -10px 30px rgba(0,0,0,.4); }
+.sheet .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--border); margin: 0 auto 4px; }
+.sheet .opt { display: flex; justify-content: space-between; padding: 7px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.sheet .opt:last-child { border-bottom: 0; }
+.sheet .opt small { color: var(--muted); }
+
+/* ---------- 设置 ---------- */
+.settings { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 900px) { .settings { grid-template-columns: 1fr; } }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: grid; gap: 12px; align-content: start; }
+.panel h3 { margin: 0; font-size: 15px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+.panel h3 small { font-size: 12px; font-weight: 400; color: var(--muted); }
+table.perm { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.perm th, table.perm td { border-bottom: 1px solid var(--border); padding: 8px 6px; text-align: center; }
+table.perm th { color: var(--muted); font-weight: 500; font-size: 11px; }
+table.perm th small { display: block; font-weight: 400; }
+table.perm td:first-child, table.perm th:first-child { text-align: left; }
+.lv { display: inline-block; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--border); line-height: 20px; font-family: var(--font-mono); font-size: 10px; color: var(--muted); }
+.lv.on { background: rgba(122,162,247,.22); border-color: var(--accent); color: var(--fg); }
+.lv.cur { background: var(--accent); color: #0f1320; border-color: var(--accent); font-weight: 600; }
+.lv.danger.on { background: rgba(240,113,120,.2); border-color: var(--fail); }
+.lv.extra { border-style: dashed; color: var(--need); border-color: var(--need); width: auto; padding: 0 5px; }
+.field { display: grid; grid-template-columns: 120px 1fr; gap: 10px; align-items: center; font-size: 13px; }
+.field > label { color: var(--muted); font-size: 12px; }
+.ctl { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.input { border: 1px solid var(--border); background: var(--bg); border-radius: 7px; padding: 4px 9px; font-size: 12px; min-width: 60px; }
+.input.wide { flex: 1; font-family: var(--font-mono); font-size: 11px; color: var(--muted); white-space: pre-line; line-height: 1.6; }
+.toggle { width: 34px; height: 20px; border-radius: 10px; background: var(--accent); position: relative; }
+.toggle::after { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.check { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; border: 1px solid var(--border); border-radius: 7px; padding: 3px 8px; }
+.check.on { border-color: var(--accent); background: rgba(122,162,247,.14); }
+.override { font-size: 11px; color: var(--need); }
+.var { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="page">
+<header class="top">
+  <h1>InfiniPanel 示意图 v0.4</h1>
+  <p>对应《InfiniPanel 设计稿 v0.4》的三组关键界面：桌面画布全景、手机端三种视图、权限与 Sidecar 设置。示例数据取自 CrossMem 项目，仅为示意。</p>
+</header>
+
+<!-- ================= 1. 桌面画布 ================= -->
+<section class="view" id="canvas">
+  <h2><span class="num">01</span>桌面画布全景</h2>
+  <p class="note">一个项目一张画布。左上是控制区，中间是展开的分区和工作区框，下方是收起的分区胶囊、自由卡片和归档区。右上角 Inbox 打开着。</p>
+  <div class="scroll">
+  <div class="app">
+    <div class="rail"><i></i><i class="on"></i><i></i><i></i></div>
+    <div class="main">
+      <div class="toolbar">
+        <span class="title">CrossMem</span><span class="host">host: mac</span>
+        <span class="seg"><span>远</span><span class="on">中</span><span>近</span></span>
+        <span class="seg"><span class="on">画布</span><span>大纲</span></span>
+        <span class="spacer"></span>
+        <span class="btn">整理全部 ▾</span>
+        <span class="btn">+ 新建 ▾</span>
+        <span class="btn inbox">Inbox<span class="badge">3</span></span>
+      </div>
+      <div class="canvas">
+        <svg class="wires" viewBox="0 0 1228 780" preserveAspectRatio="none" aria-hidden="true">
+          <!-- 派发虚线：Master → Main A，Master → 收起的分区 -->
+          <path d="M262 92 C 310 92, 300 132, 368 132" fill="none" stroke="#7aa2f7" stroke-width="1.6" stroke-dasharray="6 5"/>
+          <path d="M262 100 C 300 140, 280 470, 330 486" fill="none" stroke="#7aa2f7" stroke-width="1.6" stroke-dasharray="6 5"/>
+          <!-- 引用点线：Sidecar 发现的 todo → Main A -->
+          <path d="M660 560 C 640 420, 520 300, 470 210" fill="none" stroke="#f0a35e" stroke-width="1.4" stroke-dasharray="2 4"/>
+          <!-- 父子实线（工作区框内） -->
+          <path d="M384 162 L384 224 L404 224" fill="none" stroke="#5a6275" stroke-width="1.5"/>
+          <path d="M384 224 L384 290 L404 290" fill="none" stroke="#5a6275" stroke-width="1.5"/>
+          <path d="M624 162 L624 224 L644 224" fill="none" stroke="#5a6275" stroke-width="1.5"/>
+        </svg>
+
+        <!-- 控制区 -->
+        <div class="abs zone" style="left:20px; top:20px; width:242px;">
+          <div class="zone-h"><span>控制区</span><span class="pin">📌</span><span style="margin-left:auto">⚙</span></div>
+          <div class="card master">
+            <div class="t"><span class="dot d-run"></span>Master<span class="role">master · L2</span></div>
+            <div class="m">刚派发 2 项 · 正在整理画布</div>
+            <div class="m"><span class="chip">Opus 5.5 · Max</span></div>
+          </div>
+          <div class="card">
+            <div class="t"><span class="dot d-done"></span>Sidecar<span class="role">巡检</span></div>
+            <div class="m">上次 10m 前 · 发现遗漏 2 · 下次约 6m 后</div>
+            <div class="m"><span class="btn" style="padding:0 8px;font-size:11px">立即巡检</span><span>报告历史</span></div>
+          </div>
+        </div>
+
+        <!-- 展开的分区 -->
+        <div class="abs section" style="left:322px; top:24px; width:880px; height:356px;">
+          <div class="sh">ASPLOS 审稿修改 <span class="tg">▾</span></div>
+        </div>
+        <!-- 工作区框：两个 Main -->
+        <div class="abs frame" style="left:344px; top:48px; width:500px; height:316px;">
+          <div class="fh"><span class="dot d-run"></span>CrossMem v2 系统改动<span class="chip iso">local</span><span class="pin">📌</span></div>
+          <div class="fb"></div>
+          <div class="ff"><span>☐ 5/8 todo</span><span>📄 3 文件</span><span>+214 −37</span><span style="margin-left:auto">4m 前</span></div>
+        </div>
+        <div class="abs card" style="left:368px; top:96px; width:210px;">
+          <div class="t"><span class="dot d-run"></span>Main A 读代码与实施方案</div>
+          <div class="m"><span class="chip">GPT-6.1-Sol · max</span><span class="byagent">由 Master 派发</span></div>
+        </div>
+        <div class="abs card sub" style="left:404px; top:206px; width:180px;">
+          <div class="t"><span class="dot d-review"></span>GNR 哈希连接对照</div>
+          <div class="m">Sub · 1h 25m</div>
+        </div>
+        <div class="abs card sub" style="left:404px; top:272px; width:180px;">
+          <div class="t"><span class="dot d-review"></span>GNR 卸载价值</div>
+          <div class="m">Sub · 2h 9m</div>
+        </div>
+        <div class="abs card manual" style="left:608px; top:96px; width:220px;">
+          <div class="t"><span class="dot d-review"></span>Main B 实测脚本</div>
+          <div class="m"><span class="chip">Opus 5.5 · Medium</span></div>
+        </div>
+        <div class="abs card sub" style="left:644px; top:206px; width:180px;">
+          <div class="t"><span class="dot d-run"></span>数据整理</div>
+          <div class="m">Sub · 12m</div>
+        </div>
+
+        <div class="abs frame donef" style="left:866px; top:48px; width:318px; height:196px;">
+          <div class="fh"><span class="dot d-done"></span>只针对审稿意见要改哪些<span class="chip iso">local</span></div>
+          <div class="fb" style="display:grid;gap:8px;align-content:start">
+            <div class="card"><div class="t"><span class="dot d-done"></span>Main 审稿意见拆解</div><div class="m"><span class="chip">Opus 5.5 · Max</span>已完成</div></div>
+          </div>
+          <div class="ff"><span>☐ 6/6 todo</span><span>📄 1</span><span style="margin-left:auto">3h 前</span></div>
+        </div>
+        <div class="abs free" style="left:866px; top:262px; width:318px;">
+          <div class="kind">🔗 链接 <span>· 挂在分区</span></div>
+          <div>ASPLOS ’27 审稿意见（OpenReview）</div>
+        </div>
+
+        <!-- 需要介入的独立工作区 -->
+        <div class="abs frame need" style="left:20px; top:286px; width:276px; height:178px;">
+          <div class="fh"><span class="dot d-need"></span>关 SNC 实测<span class="chip iso">worktree</span></div>
+          <div class="fb" style="display:grid;gap:8px;align-content:start">
+            <div class="card"><div class="t"><span class="dot d-need"></span>Main 关闭 SNC 后重跑</div><div class="m" style="color:var(--need)">等待权限：sudo 修改 BIOS 设置</div></div>
+          </div>
+          <div class="ff"><span>☐ 1/4 todo</span><span style="margin-left:auto">1h 25m</span></div>
+        </div>
+
+        <!-- 收起的分区 -->
+        <div class="abs capsule alert" style="left:330px; top:464px; width:560px; height:44px;">
+          <b>混合页实验 ▸</b>
+          <span class="st"><span class="dot d-need"></span>1 需介入</span>
+          <span class="st"><span class="dot d-run"></span>2 运行中</span>
+          <span class="st"><span class="dot d-review"></span>3 待查看</span>
+          <span class="st">✓ 4</span>
+          <span class="st">☐ 5</span>
+        </div>
+
+        <!-- 自由卡片 -->
+        <div class="abs free note" style="left:20px; top:490px; width:276px;">
+          <div class="kind">📝 便签 <span>· 你写的</span></div>
+          <div>rebuttal 截止 11/14，实验数据周三前要定稿</div>
+        </div>
+        <div class="abs free todo" style="left:560px; top:540px; width:300px;">
+          <div class="kind">☐ Todo <span class="src">Sidecar 发现</span></div>
+          <div class="row"><span class="box"></span><span>Main A 提到要补 NUMA 绑定对照，后续未处理</span></div>
+          <div class="kind">来源：Main A · 2 轮前</div>
+        </div>
+        <div class="abs free" style="left:330px; top:540px; width:210px;">
+          <div class="kind">📄 文件 <span>· 自动</span></div>
+          <div style="font-family:var(--font-mono);font-size:11px">results/gnr_hash_v2.csv</div>
+        </div>
+
+        <!-- 归档区 -->
+        <div class="abs capsule" style="left:910px; top:716px; width:300px; height:40px;">
+          <b>归档区 ▸</b><span>14 个工作区</span>
+        </div>
+
+        <!-- 操作提示 -->
+        <div class="abs toast" style="left:20px; top:720px;">
+          Master 整理了 12 处，新建分区「ASPLOS 审稿修改」<a href="#canvas">撤销</a><a href="#canvas">查看日志</a>
+        </div>
+
+        <!-- Inbox 面板 -->
+        <div class="abs inbox-panel" style="left:930px; top:396px; width:280px;">
+          <div class="ih"><span>INBOX</span><span>全部标为已读</span></div>
+          <div class="it"><span class="dot d-need" style="margin-top:5px"></span><div>关 SNC 实测：等待权限<small>Paseo 已推送 · 1m 前</small></div></div>
+          <div class="it"><span class="dot" style="background:var(--need);opacity:.6;margin-top:5px"></span><div>Sidecar 发现 2 项遗漏<small>已生成 Todo，已发给 Master</small></div></div>
+          <div class="it"><span class="dot" style="background:var(--accent);margin-top:5px"></span><div>Master 整理了画布<small>12 处改动 · 可撤销</small></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  </div>
+  <div class="legend">
+    <span><span class="ln"></span>父子（框内）</span>
+    <span><span class="ln dash"></span>派发（Master → Main）</span>
+    <span><span class="ln dot2"></span>引用（todo / 文件 → agent，选中时显示）</span>
+    <span><span class="dot d-need"></span>需介入</span>
+    <span><span class="dot d-run"></span>运行中</span>
+    <span><span class="dot d-review"></span>待查看</span>
+    <span><span class="dot d-done"></span>已完成</span>
+  </div>
+  <ul class="notes">
+    <li><span class="k">1</span><b>控制区</b>固定在左上，Master 卡片点击直接跳原生对话页，Sidecar 显示巡检节奏。</li>
+    <li><span class="k">2</span><b>一个工作区框里两个 Main</b>，两棵树并排；没打派发标记的 Main B 带「手动」标记。</li>
+    <li><span class="k">3</span><b>需介入</b>的工作区框和收起的分区胶囊都描橙边，状态会从里往外冒泡。</li>
+    <li><span class="k">4</span><b>agent 改画布</b>后底部出现提示条，可按批次撤销或查看日志。</li>
+  </ul>
+</section>
+
+<!-- ================= 2. 手机 ================= -->
+<section class="view" id="mobile">
+  <h2><span class="num">02</span>手机端三种视图</h2>
+  <p class="note">同一份数据，三种密度。默认进入远档：分区全部收起成胶囊；点工作区进入聚焦模式；也可以一键切成大纲。</p>
+  <div class="scroll">
+  <div class="phones">
+    <!-- a 远档胶囊 -->
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="notch"></div>
+        <div class="ptop"><b>CrossMem</b><span class="mini">远</span><span class="r"><span class="btn" style="font-size:11px;padding:1px 7px">Inbox 3</span></span></div>
+        <div class="pbody grid">
+          <div class="pcap ctrl"><div class="r1"><span>控制区</span><span class="mini">Master 运行中</span></div><div class="r2"><span>Sidecar 10m 前 · 遗漏 2</span></div></div>
+          <div class="pcap alert"><div class="r1"><span>关 SNC 实测</span><span class="dot d-need"></span></div><div class="r2"><span>等待权限</span><span>☐ 1/4</span></div></div>
+          <div class="pcap"><div class="r1"><span>ASPLOS 审稿修改 ▸</span></div><div class="r2"><span><span class="dot d-run"></span>1</span><span><span class="dot d-done"></span>1</span><span>☐ 11/14</span></div></div>
+          <div class="pcap alert"><div class="r1"><span>混合页实验 ▸</span></div><div class="r2"><span><span class="dot d-need"></span>1</span><span><span class="dot d-run"></span>2</span><span><span class="dot d-review"></span>3</span><span>✓4</span></div></div>
+          <div class="pcap" style="opacity:.6"><div class="r1"><span>归档区 ▸</span><span class="mini">14</span></div></div>
+          <div class="hint">双指放大看卡片 · 长按拖动</div>
+        </div>
+        <div class="pfoot"><span class="on"><i></i>画布</span><span><i></i>大纲</span><span><i></i>整理</span><span><i></i>设置</span></div>
+      </div>
+      <div class="cap"><b>a · 远档</b>：分区收起成胶囊</div>
+    </div>
+
+    <!-- b 聚焦模式 -->
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="notch"></div>
+        <div class="ptop"><span class="back">‹ 画布</span><b style="font-size:14px">CrossMem v2 系统改动</b></div>
+        <div class="pbody">
+          <div class="mini" style="display:flex;gap:8px"><span class="dot d-run" style="margin-top:5px"></span>运行中 · local · +214 −37 · 4m 前</div>
+          <div class="tree">
+            <div class="card"><div class="t"><span class="dot d-run"></span>Main A 读代码与实施方案</div><div class="m"><span class="chip">GPT-6.1-Sol</span>由 Master 派发</div></div>
+            <div class="indent">
+              <div class="card sub"><div class="t"><span class="dot d-review"></span>GNR 哈希连接对照</div></div>
+              <div class="card sub"><div class="t"><span class="dot d-review"></span>GNR 卸载价值</div></div>
+            </div>
+            <div class="card manual"><div class="t"><span class="dot d-review"></span>Main B 实测脚本</div><div class="m"><span class="chip">Opus 5.5</span></div></div>
+            <div class="indent">
+              <div class="card sub"><div class="t"><span class="dot d-run"></span>数据整理</div></div>
+            </div>
+          </div>
+          <div class="mini" style="margin-top:4px">TODO 5/8</div>
+          <div class="free todo"><div class="row"><span class="box ok"></span><span>梳理 page table 改动点</span></div><div class="row"><span class="box"></span><span>补 NUMA 绑定对照 <span class="src">Sidecar</span></span></div></div>
+          <div class="hint">点 agent → 跳原生对话页</div>
+        </div>
+        <div class="pfoot"><span class="on"><i></i>画布</span><span><i></i>大纲</span><span><i></i>整理</span><span><i></i>设置</span></div>
+      </div>
+      <div class="cap"><b>b · 聚焦模式</b>：一个工作区铺满屏幕</div>
+    </div>
+
+    <!-- c 大纲 + 整理面板 -->
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="notch"></div>
+        <div class="ptop"><b>CrossMem</b><span class="mini">大纲</span></div>
+        <div class="pbody">
+          <div class="outline">
+            <div class="o l1">ASPLOS 审稿修改<span class="cnt">2</span></div>
+            <div class="o l2"><span class="dot d-run"></span>CrossMem v2 系统改动<span class="cnt">☐ 5/8</span></div>
+            <div class="o l3"><span class="dot d-run"></span>Main A 读代码与实施方案</div>
+            <div class="o l4">├ GNR 哈希连接对照 · GNR 卸载价值</div>
+            <div class="o l3"><span class="dot d-review"></span>Main B 实测脚本</div>
+            <div class="o l2"><span class="dot d-done"></span>只针对审稿意见要改哪些<span class="cnt">✓</span></div>
+            <div class="o l1">混合页实验<span class="cnt">10</span></div>
+            <div class="o l2"><span class="dot d-need"></span>混合页第三轮重跑<span class="cnt">☐ 2/5</span></div>
+          </div>
+        </div>
+        <div class="pfoot"><span><i></i>画布</span><span class="on"><i></i>大纲</span><span><i></i>整理</span><span><i></i>设置</span></div>
+        <div class="sheet">
+          <div class="grab"></div>
+          <div class="opt"><span>整理全部</span><small>固定的不动</small></div>
+          <div class="opt"><span>收起已完成</span><small>4 个</small></div>
+          <div class="opt"><span>让 Master 按主题整理</span><small>可撤销</small></div>
+          <div class="opt" style="color:var(--fail)"><span>重置布局</span><small>需确认</small></div>
+        </div>
+      </div>
+      <div class="cap"><b>c · 大纲视图</b>，底部弹出整理面板</div>
+    </div>
+  </div>
+  </div>
+</section>
+
+<!-- ================= 3. 设置 ================= -->
+<section class="view" id="settings">
+  <h2><span class="num">03</span>权限与 Sidecar 设置</h2>
+  <p class="note">全局默认值放在插件设置页；每个项目可以在控制区的齿轮里覆盖，被覆盖的项标橙色。</p>
+  <div class="settings">
+    <div class="panel">
+      <h3>角色权限 <small>当前：CrossMem 项目覆盖</small></h3>
+      <table class="perm">
+        <thead><tr><th>角色</th><th>L0<small>只读</small></th><th>L1<small>画布编辑</small></th><th>L2<small>编排</small></th><th>L3<small>管理</small></th><th>L4<small>代审批</small></th></tr></thead>
+        <tbody>
+          <tr><td>Master</td><td><span class="lv on">✓</span></td><td><span class="lv on">✓</span></td><td><span class="lv on">✓</span></td><td><span class="lv cur">✓</span></td><td><span class="lv danger">—</span></td></tr>
+          <tr><td>Main</td><td><span class="lv cur">✓</span></td><td colspan="4" style="text-align:left"><span class="lv extra">+ 写自己工作区内的卡片</span></td></tr>
+          <tr><td>Sub</td><td><span class="lv cur">✓</span></td><td colspan="4" style="text-align:left"><span class="lv extra">+ 写自己工作区内的卡片</span></td></tr>
+          <tr><td>Sidecar</td><td><span class="lv cur">✓</span></td><td colspan="4" style="text-align:left"><span class="lv extra">+ 写 todo 和 Inbox</span></td></tr>
+        </tbody>
+      </table>
+      <div class="override">Master 在本项目被调到 L3（全局默认 L2）</div>
+      <div class="field"><label>Sub 层级上限</label><div class="ctl"><span class="input">2</span></div></div>
+      <div class="field"><label>移动人钉住的元素</label><div class="ctl"><span class="check">仅 L3 及以上</span></div></div>
+      <div class="field"><label>未经派发的 agent</label><div class="ctl"><span class="check on">自动当 Main，标「手动」</span><span class="check">先进待归类区</span></div></div>
+    </div>
+
+    <div class="panel">
+      <h3>Sidecar 巡检 <span class="toggle" role="img" aria-label="已启用"></span></h3>
+      <div class="field"><label>触发方式</label><div class="ctl"><span class="check">固定间隔</span><span class="check on">有活动时（防抖）</span><span class="check">仅手动</span></div></div>
+      <div class="field"><label>防抖时长</label><div class="ctl"><span class="input">10</span><span class="mini">分钟</span></div></div>
+      <div class="field"><label>回看范围</label><div class="ctl"><span class="check on">上次巡检之后</span><span class="check">最近 N 小时</span></div></div>
+      <div class="field"><label>巡检范围</label><div class="ctl"><span class="check on">运行中 + 最近完成</span><span class="check">指定分区…</span></div></div>
+      <div class="field"><label>模型</label><div class="ctl"><span class="input">Claude · Haiku 5.5 ▾</span><span class="input">思考：低 ▾</span></div></div>
+      <div class="field"><label>单次上限</label><div class="ctl"><span class="input">10</span><span class="mini">个 agent ×</span><span class="input">5</span><span class="mini">轮</span></div></div>
+      <div class="field" style="align-items:start"><label>Prompt 模板</label><div class="ctl"><div class="input wide">对照 <span class="var">{{todos}}</span> 与 <span class="var">{{timelines}}</span>，
+找出自 <span class="var">{{since}}</span> 以来提过但未处理的事项，
+结合 <span class="var">{{board}}</span> 去重，每项给出来源 agent。</div></div></div>
+      <div class="field"><label>结果发到</label><div class="ctl"><span class="check on">Inbox</span><span class="check on">生成 Todo</span><span class="check on">发给 Master</span><span class="check">Webhook</span></div></div>
+      <div class="override">「发给 Master」为本项目覆盖</div>
+    </div>
+  </div>
+</section>
+</div>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "id": "infinipanel",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.15.0"
+  },
+  "name": "InfiniPanel",
+  "description": "每个项目一张无限画布：工作区、agent 树、分区，一屏看全。"
+}

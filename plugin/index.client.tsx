@@ -1,0 +1,53 @@
+import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { createBoardScreen } from "./client/board-screen";
+import { createHomeScreen } from "./client/home-screen";
+import { prefsGetRpc } from "./shared/model";
+
+export default function contribute(client: PluginClientContext) {
+  const openScreen = client.openScreen.bind(client);
+
+  function InfiniPanelItem({ currentScreen, openScreen: open }: PluginSidebarItemProps) {
+    const getPrefs = useRpc(prefsGetRpc);
+    // Reopen the last canvas; the project list is one tap away from the canvas toolbar.
+    const onPress = () =>
+      getPrefs({})
+        .then((prefs) => open(prefs.lastProjectId ? { screenId: "board", params: { projectId: prefs.lastProjectId } } : { screenId: "home" }))
+        .catch(() => open({ screenId: "home" }));
+    return <SidebarRow icon="LayoutDashboard" active={currentScreen !== null} onPress={onPress} />;
+  }
+
+  const cleanups = [
+    client.addScreen({ id: "home", title: "InfiniPanel", Component: createHomeScreen(openScreen) }),
+    client.addScreen({
+      id: "board",
+      title: (params) => (params.name ? `${params.name} · 画布` : "InfiniPanel 画布"),
+      Component: createBoardScreen(openScreen),
+    }),
+    client.addSidebarHeaderItem({ id: "infinipanel", title: "InfiniPanel", Component: InfiniPanelItem }),
+    client.addCommandCenterItem({
+      id: "open",
+      title: "打开 InfiniPanel",
+      icon: "LayoutDashboard",
+      keywords: ["canvas", "画布", "infinipanel"],
+      context: "global",
+      onSelect: (ctx) => ctx.openScreen({ screenId: "home" }),
+    }),
+    client.addCommandCenterItem({
+      id: "open-project",
+      title: "在画布中查看当前项目",
+      icon: "LayoutDashboard",
+      keywords: ["canvas", "画布", "infinipanel"],
+      context: "workspace",
+      onSelect: (ctx) =>
+        ctx.openScreen({
+          screenId: "board",
+          params: { projectId: ctx.workspace.projectId, name: ctx.workspace.projectDisplayName },
+        }),
+    }),
+  ];
+  return () => {
+    for (const cleanup of cleanups) void cleanup();
+  };
+}
