@@ -1,14 +1,15 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { memo, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { memo, useEffect, useRef, useState } from "react";
+import { Animated, Text, View } from "react-native";
 import type { AgentView, Point } from "../shared/model";
 import { ago, attentionText, clock, dateTime, duration, modelLabel } from "./format";
 import { useLang } from "./i18n";
 import { agentTone, type Tone, type TreeNode } from "./layout";
 import { ModelIcon } from "./model-icon";
 import { withAlpha } from "./theme-tokens";
-import { webCursor, webShadow } from "./web";
+import { useDraggable } from "./viewport";
+import { attachWebHover, webCursor, webShadow, webTransition } from "./web";
 
 export function toneColor(theme: PluginTheme, tone: Tone): string {
   const c = theme.colors;
@@ -123,7 +124,14 @@ export const AgentCard = memo(function AgentCard({
   detail,
   origin,
   highlighted,
+  previewing,
+  draggable,
+  followOffset,
   onOpen,
+  onDrop,
+  onDragMove,
+  onDragChange,
+  onHoverChange,
 }: {
   node: TreeNode;
   theme: PluginTheme;
@@ -132,7 +140,15 @@ export const AgentCard = memo(function AgentCard({
   /** Optional parent region world origin; when passed, card positions in region-local coordinates. */
   origin?: Point;
   highlighted?: boolean;
+  previewing?: boolean;
+  draggable?: boolean;
+  /** Shared animated offset when gliding along with a dragged ancestor Main session. */
+  followOffset?: Animated.ValueXY | null;
   onOpen(agentId: string): void;
+  onDrop?(agentId: string, delta: Point): void;
+  onDragMove?(agentId: string, delta: Point): void;
+  onDragChange?(agentId: string, dragging: boolean): void;
+  onHoverChange?(agentId: string, hovered: boolean): void;
 }) {
   const { agent, rect, depth } = node;
   const c = theme.colors;
@@ -144,133 +160,196 @@ export const AgentCard = memo(function AgentCard({
   const left = origin ? rect.x - origin.x : rect.x;
   const top = origin ? rect.y - origin.y : rect.y;
 
+  const [hovered, setHovered] = useState(false);
+  const cardRef = useRef<View | null>(null);
+  const onHoverRef = useRef(onHoverChange);
+  onHoverRef.current = onHoverChange;
+
+  const drag = useDraggable({
+    enabled: Boolean(draggable && onDrop),
+    onTap: () => onOpen(agent.id),
+    onDrop: (delta) => onDrop?.(agent.id, delta),
+    onDragMove: (delta) => onDragMove?.(agent.id, delta),
+    onDragChange: (active) => {
+      if (active) {
+        setHovered(false);
+        onHoverRef.current?.(agent.id, false);
+      }
+      onDragChange?.(agent.id, active);
+    },
+  });
+
+  useEffect(() => {
+    return attachWebHover(
+      cardRef.current,
+      (over) => {
+        setHovered(over);
+        onHoverRef.current?.(agent.id, over);
+      },
+      { ignoreWhilePressed: true },
+    );
+  }, [agent.id]);
+
+  const following = Boolean(followOffset);
+  const translateX = followOffset ? Animated.add(drag.offset.x, followOffset.x) : drag.offset.x;
+  const translateY = followOffset ? Animated.add(drag.offset.y, followOffset.y) : drag.offset.y;
+
+  const borderColor = drag.dragging || highlighted || previewing
+    ? c.accent
+    : following
+      ? withAlpha(c.accent, 0.72)
+      : tone === "need"
+        ? c.statusWarning
+        : tone === "fail"
+          ? c.statusDanger
+          : hovered
+            ? c.accent
+            : c.border;
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={L(`Open ${agent.title ?? agent.id}`, `打开 ${agent.title ?? agent.id}`)}
-      onPress={() => onOpen(agent.id)}
-      style={(state) => {
-        const hovered = (state as { hovered?: boolean }).hovered === true;
-        const borderColor = highlighted
-          ? c.accent
-          : tone === "need"
-            ? c.statusWarning
-            : tone === "fail"
-              ? c.statusDanger
-              : hovered
-                ? c.accent
-                : c.border;
-        return [
+    <Animated.View
+      style={{
+        position: "absolute",
+        left,
+        top,
+        width: rect.w,
+        height: rect.h,
+        zIndex: drag.dragging ? 32 : following ? 31 : previewing || highlighted ? 12 : 2,
+        transform: [{ translateX }, { translateY }],
+      }}
+    >
+      <View
+        ref={cardRef}
+        {...drag.panHandlers}
+        accessibilityRole="button"
+        accessibilityLabel={L(`Open or drag ${agent.title ?? agent.id}`, `点击打开或拖动 ${agent.title ?? agent.id}`)}
+        style={[
           {
-            position: "absolute",
-            left,
-            top,
-            width: rect.w,
-            height: rect.h,
+            flex: 1,
             borderRadius: 12,
-            borderWidth: highlighted || tone === "need" || tone === "fail" ? 1.5 : 1,
-            borderStyle: agent.role === "master" ? "dashed" : "solid",
+            borderWidth: drag.dragging || following || highlighted || previewing || tone === "need" || tone === "fail" ? 1.5 : 1,
+            borderStyle: agent.role === "master" || (previewing && !highlighted && !drag.dragging) ? "dashed" : "solid",
             borderColor,
             backgroundColor: main ? c.surface2 : c.surface1,
             paddingHorizontal: 11,
             paddingVertical: 9,
             gap: 5,
-            opacity: tone === "archived" ? 0.55 : state.pressed ? 0.92 : 1,
+            opacity: tone === "archived" ? 0.55 : drag.dragging ? 0.94 : following ? 0.96 : 1,
           },
-          main ? webShadow("sm") : null,
-          webCursor("pointer"),
-        ];
-      }}
-    >
-      {detail ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 16 }}>
-          {agent.dispatchedBy ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
-              <Icon name="Sparkles" size={11} color={c.accent} />
-              <Text numberOfLines={1} style={{ color: c.accent, fontSize: 11, fontWeight: "500" }}>
-                {L("Master dispatched", "Master 派发")}
-              </Text>
-            </View>
-          ) : (
-            <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11 }}>
-              {node.parentTitle ? `↳ ${node.parentTitle}` : main ? L("Main · Manual", "Main · 手动") : "Sub"}
-            </Text>
-          )}
-          {attention ? (
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 3,
-                paddingHorizontal: 6,
-                paddingVertical: 1,
-                borderRadius: 6,
-                backgroundColor: withAlpha(tone === "fail" ? c.statusDanger : c.statusWarning, 0.16),
-              }}
-            >
-              <Icon name="AlertTriangle" size={10} color={tone === "fail" ? c.statusDanger : c.statusWarning} />
-              <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 10, fontWeight: "600" }}>
-                {attention}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 7 }}>
-        <View style={{ paddingTop: 5 }}>
-          <Dot theme={theme} tone={tone} />
-        </View>
-        <Text
-          numberOfLines={main ? 2 : 1}
-          style={{
-            flex: 1,
-            color: c.foreground,
-            fontSize: detail ? (main ? 13.5 : 12.5) : 18,
-            fontWeight: main ? "600" : "500",
-            lineHeight: detail ? 18 : 24,
-          }}
-        >
-          {agent.title ?? L("Untitled agent", "未命名 agent")}
-        </Text>
-      </View>
-
-      {detail ? (
-        <>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "nowrap" }}>
-            <Chip theme={theme}>
-              <ModelIcon model={agent.model} provider={agent.provider} size={13} color={c.foreground} />
-              <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, maxWidth: 165 }}>
-                {modelLabel(agent)}
-              </Text>
-            </Chip>
-            {kids.total ? (
-              <Chip theme={theme}>
-                <Icon name="GitBranch" size={11} color={c.foregroundMuted} />
-                {kids.run ? <Text style={{ color: c.accent, fontSize: 11, fontWeight: "600" }}>{kids.run}</Text> : null}
-                {kids.need ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "600" }}>{kids.need}</Text> : null}
-                {kids.review ? <Text style={{ color: c.statusSuccess, fontSize: 11, fontWeight: "600" }}>{kids.review}</Text> : null}
-                {!kids.run && !kids.need && !kids.review ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{kids.total}</Text> : null}
-              </Chip>
-            ) : null}
-          </View>
-          <View style={{ flex: 1 }} />
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            {agent.turnStartedAt ? (
-              <>
-                <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{clock(agent.turnStartedAt)}</Text>
-                <Ticker since={agent.turnStartedAt} color={c.accent} />
-              </>
+          drag.dragging ? webShadow("lg") : following ? webShadow("md") : main ? webShadow("sm") : null,
+          webTransition("border-color 140ms ease, background-color 140ms ease"),
+          webCursor(drag.dragging ? "grabbing" : "pointer"),
+        ]}
+      >
+        {detail ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 16 }}>
+            {agent.dispatchedBy ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1 }}>
+                <Icon name="Sparkles" size={11} color={c.accent} />
+                <Text numberOfLines={1} style={{ color: c.accent, fontSize: 11, fontWeight: "500" }}>
+                  {L("Master dispatched", "Master 派发")}
+                </Text>
+              </View>
             ) : (
-              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
-                {ago(agent.updatedAt, isZh)} · {dateTime(agent.updatedAt)}
+              <Text numberOfLines={1} style={{ flex: 1, color: c.foregroundMuted, fontSize: 11 }}>
+                {node.parentTitle ? `↳ ${node.parentTitle}` : main ? L("Main · Manual", "Main · 手动") : "Sub"}
               </Text>
             )}
-            <View style={{ flex: 1 }} />
-            {agent.contextUsed && agent.contextMax ? <ContextBar theme={theme} used={agent.contextUsed} max={agent.contextMax} /> : null}
+            {node.pinned && !previewing ? <Icon name="Pin" size={10} color={c.foregroundMuted} /> : null}
+            {previewing ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 5,
+                  paddingVertical: 1,
+                  borderRadius: 6,
+                  backgroundColor: withAlpha(c.accent, 0.16),
+                }}
+              >
+                <Icon name="Eye" size={10} color={c.accent} />
+                {!attention ? (
+                  <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{L("Preview", "预览")}</Text>
+                ) : null}
+              </View>
+            ) : null}
+            {attention ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 6,
+                  paddingVertical: 1,
+                  borderRadius: 6,
+                  backgroundColor: withAlpha(tone === "fail" ? c.statusDanger : c.statusWarning, 0.16),
+                }}
+              >
+                <Icon name="AlertTriangle" size={10} color={tone === "fail" ? c.statusDanger : c.statusWarning} />
+                <Text style={{ color: tone === "fail" ? c.statusDanger : c.statusWarning, fontSize: 10, fontWeight: "600" }}>
+                  {attention}
+                </Text>
+              </View>
+            ) : null}
           </View>
-        </>
-      ) : null}
-    </Pressable>
+        ) : null}
+
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 7 }}>
+          <View style={{ paddingTop: 5 }}>
+            <Dot theme={theme} tone={tone} />
+          </View>
+          <Text
+            numberOfLines={main ? 2 : 1}
+            style={{
+              flex: 1,
+              color: c.foreground,
+              fontSize: detail ? (main ? 13.5 : 12.5) : 18,
+              fontWeight: main ? "600" : "500",
+              lineHeight: detail ? 18 : 24,
+            }}
+          >
+            {agent.title ?? L("Untitled agent", "未命名 agent")}
+          </Text>
+        </View>
+
+        {detail ? (
+          <>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "nowrap" }}>
+              <Chip theme={theme}>
+                <ModelIcon model={agent.model} provider={agent.provider} size={13} color={c.foreground} />
+                <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, maxWidth: 165 }}>
+                  {modelLabel(agent)}
+                </Text>
+              </Chip>
+              {kids.total ? (
+                <Chip theme={theme}>
+                  <Icon name="GitBranch" size={11} color={c.foregroundMuted} />
+                  {kids.run ? <Text style={{ color: c.accent, fontSize: 11, fontWeight: "600" }}>{kids.run}</Text> : null}
+                  {kids.need ? <Text style={{ color: c.statusWarning, fontSize: 11, fontWeight: "600" }}>{kids.need}</Text> : null}
+                  {kids.review ? <Text style={{ color: c.statusSuccess, fontSize: 11, fontWeight: "600" }}>{kids.review}</Text> : null}
+                  {!kids.run && !kids.need && !kids.review ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{kids.total}</Text> : null}
+                </Chip>
+              ) : null}
+            </View>
+            <View style={{ flex: 1 }} />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              {agent.turnStartedAt ? (
+                <>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>{clock(agent.turnStartedAt)}</Text>
+                  <Ticker since={agent.turnStartedAt} color={c.accent} />
+                </>
+              ) : (
+                <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
+                  {ago(agent.updatedAt, isZh)} · {dateTime(agent.updatedAt)}
+                </Text>
+              )}
+              <View style={{ flex: 1 }} />
+              {agent.contextUsed && agent.contextMax ? <ContextBar theme={theme} used={agent.contextUsed} max={agent.contextMax} /> : null}
+            </View>
+          </>
+        ) : null}
+      </View>
+    </Animated.View>
   );
 });

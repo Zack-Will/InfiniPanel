@@ -79,6 +79,12 @@ export function cardKindMeta(kind: CardKind, isZh: boolean): { label: string; ic
         icon: "FileText",
         placeholder: isZh ? "文件说明或关注点…" : "File notes or focus…",
       };
+    case "image":
+      return {
+        label: isZh ? "图片" : "Image",
+        icon: "Image",
+        placeholder: isZh ? "图片备注或说明（可选）…" : "Image caption or notes (optional)…",
+      };
   }
 }
 

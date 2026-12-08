@@ -78,6 +78,7 @@ export function workerTools(session: WorkerSession): AgentToolDefinition[] {
       const stored = await mutateBoard(projectId, actor, `新建工作区卡片「${clip(input.title || input.text, 16)}」`, async (board) => {
         await requireAccess(board);
         if (input.kind === "link" && !input.url) throw new ToolError("link 卡片需要 url");
+        if (input.kind === "image" && !input.url) throw new ToolError("image 卡片需要图片 url");
         const now = new Date().toISOString();
         const card: Card = {
           ...input, id, workspaceId, agentId, createdBy: actor, source: "auto",

@@ -3,7 +3,7 @@ import type { PluginOpenScreenInput, PluginScreenProps } from "@getpaseo/plugin/
 import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Loading, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Pressable, Text, View } from "react-native";
+import { AppState, Image, Platform, Pressable, Text, View } from "react-native";
 import {
   inboxActionRpc,
   inboxListRpc,
@@ -20,6 +20,7 @@ import {
   type SidecarStatus,
 } from "../shared/contracts";
 import {
+  imageUploadRpc,
   prefsGetRpc,
   prefsSetRpc,
   workspaceCreateRpc,
@@ -32,6 +33,8 @@ import {
   type Point,
   type Section,
 } from "../shared/model";
+import { createHoverPreviewController, type ChatDrawerState } from "../shared/hover-preview";
+import { computeImageCardSize } from "../shared/images";
 import { toggleMarkdownTaskLine } from "../shared/markdown";
 import { masterStartRpc, masterStatusRpc, type MasterStatus } from "../shared/orchestration";
 import { collectTodos } from "../shared/todos";
@@ -49,15 +52,22 @@ import {
 } from "./floating-chrome";
 import { ConnectingBanner, MultiSelectBar } from "./freeform-tools";
 import { cardKindMeta, swatchLabel, useLang } from "./i18n";
+import { primeImageCache, useCardImageUri } from "./image-cache";
 import { ImportWizard } from "./import-wizard";
 import { InboxDrawer, type InboxTab } from "./inbox-drawer";
 import {
   CARD_SIZE,
+  G,
+  clampLanePoint,
+  clampWorldPoint,
   computeLayout,
+  computeSubtreeMovePositions,
   computeVisualLinks,
+  detachedCardWorldPos,
   freeSpot,
   rectsIntersect,
   regionAt,
+  resolveCardPlacement,
   trayWorkspaces,
   type CanvasLayout,
   type Rect,
@@ -70,11 +80,7 @@ import { CARD_COLORS, cardSwatch, withAlpha } from "./theme-tokens";
 import { TodoHubDrawer } from "./todo-drawer";
 import { useBoard } from "./use-board";
 import { Viewport, type CanvasToolMode, type ViewportHandle, type ViewState, type ZoomLevel } from "./viewport";
-import { attachCanvasHotkeys, webCursor } from "./web";
-
-function clampPoint(p: Point): Point {
-  return { x: Math.max(0, Math.round(p.x)), y: Math.max(0, Math.round(p.y)) };
-}
+import { attachCanvasHotkeys, attachWebImagePaste, pickWebImageFiles, prepareWebImageFiles, webCursor } from "./web";
 
 function newId(prefix: string): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -147,6 +153,10 @@ type Dialog =
       text: string;
       url: string;
       filePath: string;
+      imageId: string | null;
+      imageWidth: number | null;
+      imageHeight: number | null;
+      uploadingImage?: boolean;
       color: CardColor;
       done: boolean;
       target: { workspaceId: string | null; pos: Point };
@@ -171,15 +181,14 @@ type Dialog =
     }
   | { kind: "reset" };
 
-/** Placement of a new or moved card: inside the region under it, else free on the canvas. */
-function placeCard(layout: CanvasLayout, world: Point, kind: CardKind): Pick<Card, "workspaceId" | "pos"> {
-  const size = CARD_SIZE[kind] ?? CARD_SIZE.note;
-  const probe = { x: world.x + Math.min(size.w / 2, 60), y: world.y + 14 };
-  const region = regionAt(layout, probe);
-  if (region) {
-    return { workspaceId: region.workspace.id, pos: clampPoint({ x: world.x - region.lane.x, y: world.y - region.lane.y }) };
-  }
-  return { workspaceId: null, pos: clampPoint(world) };
+/** Placement of a new or moved card: inside the region under its center, else free on the canvas. */
+function placeCard(
+  layout: CanvasLayout,
+  world: Point,
+  kind: CardKind,
+  actualSize?: { w: number; h: number } | null,
+): Pick<Card, "workspaceId" | "pos"> {
+  return resolveCardPlacement(layout, world, kind, actualSize);
 }
 
 function nextSlotInRegion(board: Board, workspaceId: string): Point {
@@ -199,7 +208,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const [viewMode, setViewMode] = useState<"canvas" | "outline">("canvas");
     const [toolMode, setToolMode] = useState<CanvasToolMode>("pan");
     const [focusWsId, setFocusWsId] = useState<string | null>(null);
-    const [chatAgentId, setChatAgentId] = useState<string | null>(null);
+    const [chatDrawer, setChatDrawer] = useState<ChatDrawerState | null>(null);
+    const hoverPreviewRef = useRef<ReturnType<typeof createHoverPreviewController> | null>(null);
+    const chatAgentId = chatDrawer?.agentId ?? null;
+    const chatMode = chatDrawer?.mode ?? "pinned";
     const [zoom, setZoom] = useState<ZoomLevel>("mid");
     const [scale, setScale] = useState(0.85);
     const [viewState, setViewState] = useState<ViewState>({ x: 40, y: 88, scale: 0.85 });
@@ -213,6 +225,12 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const [multiCards, setMultiCards] = useState<string[]>([]);
     const [multiRegions, setMultiRegions] = useState<string[]>([]);
     const [connectingFrom, setConnectingFrom] = useState<{ endpoint: ConnectorEndpoint; label: string } | null>(null);
+    const [cardDragTarget, setCardDragTarget] = useState<{
+      cardId: string;
+      sourceWsId: string | null;
+      targetWsId: string | null;
+    } | null>(null);
+    const [draggingAgentId, setDraggingAgentId] = useState<string | null>(null);
 
     const [wizardOpen, setWizardOpen] = useState(false);
     const [organizeOpen, setOrganizeOpen] = useState(false);
@@ -223,6 +241,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [compactAddOpen, setCompactAddOpen] = useState(false);
     const [compactOrganizeOpen, setCompactOrganizeOpen] = useState(false);
+    const [lightboxCardId, setLightboxCardId] = useState<string | null>(null);
     const [dialog, setDialog] = useState<Dialog>({ kind: "none" });
 
     const [master, setMaster] = useState<MasterStatus | null>(null);
@@ -239,6 +258,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const getPrefs = useRpc(prefsGetRpc);
     const setPrefs = useRpc(prefsSetRpc);
     const createWorkspace = useRpc(workspaceCreateRpc);
+    const uploadImage = useRpc(imageUploadRpc);
     const getMaster = useRpc(masterStatusRpc);
     const startMaster = useRpc(masterStartRpc);
     const organizeMaster = useRpc(masterOrganizeRpc);
@@ -324,13 +344,70 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       setConnectingFrom(null);
     }, []);
 
+    const closeChatDrawer = useCallback(() => {
+      hoverPreviewRef.current?.close();
+    }, []);
+
+    const pinChatPreview = useCallback(() => {
+      hoverPreviewRef.current?.pinPreview();
+    }, []);
+
+    const onAgentHoverChange = useCallback((agentId: string, hovered: boolean) => {
+      hoverPreviewRef.current?.onCardHover(agentId, hovered);
+    }, []);
+
+    const onChatDrawerHoverChange = useCallback((hovered: boolean) => {
+      hoverPreviewRef.current?.onDrawerHover(hovered);
+    }, []);
+
+    useEffect(() => {
+      const ctrl = createHoverPreviewController({
+        onChange: (next) => setChatDrawer(next),
+      });
+      hoverPreviewRef.current = ctrl;
+      return () => {
+        ctrl.dispose();
+        if (hoverPreviewRef.current === ctrl) hoverPreviewRef.current = null;
+      };
+    }, []);
+
+    const hoverPreviewBlocked =
+      hostLayout.compact ||
+      viewMode !== "canvas" ||
+      inboxOpen ||
+      todoOpen ||
+      organizeOpen ||
+      searchOpen ||
+      settingsOpen ||
+      wizardOpen ||
+      compactAddOpen ||
+      compactOrganizeOpen ||
+      Boolean(lightboxCardId) ||
+      Boolean(cardDragTarget) ||
+      Boolean(draggingAgentId) ||
+      dialog.kind !== "none" ||
+      Boolean(connectingFrom);
+
+    useEffect(() => {
+      hoverPreviewRef.current?.setBlocked(hoverPreviewBlocked);
+    }, [hoverPreviewBlocked]);
+
+    useEffect(() => {
+      if (chatDrawer && snapshot && !snapshot.agents.some((a) => a.id === chatDrawer.agentId)) {
+        hoverPreviewRef.current?.close();
+      }
+    }, [chatDrawer, snapshot]);
+
     // Remember this project and restore its last view.
     useEffect(() => {
       if (!projectId) return;
       viewReady.current = "pending";
       clearAllSelections();
+      setCardDragTarget(null);
+      setDraggingAgentId(null);
       setFocusWsId(null);
-      setChatAgentId(null);
+      setLightboxCardId(null);
+      closeChatDrawer();
       void setPrefs({ lastProjectId: projectId }).catch(() => undefined);
       getPrefs({})
         .then((prefs) => {
@@ -343,7 +420,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           }
         })
         .catch(() => undefined);
-    }, [projectId, getPrefs, setPrefs, clearAllSelections]);
+    }, [projectId, getPrefs, setPrefs, clearAllSelections, closeChatDrawer]);
 
     // First visit without a saved view: fit once when layout first arrives.
     useEffect(() => {
@@ -419,12 +496,12 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       [navigation, host.id, toast, L],
     );
 
-    // Clicking an agent opens the right-side Cockpit Chat Drawer on desktop so you stay on the canvas!
+    // Clicking an agent opens the right-side Cockpit Chat Drawer pinned on desktop so you stay on the canvas!
     const openAgentDrawer = useCallback((agentId: string) => {
       setOrganizeOpen(false);
       setInboxOpen(false);
       setTodoOpen(false);
-      setChatAgentId(agentId);
+      hoverPreviewRef.current?.openPinned(agentId);
     }, []);
 
     const openWorkspace = useCallback((workspaceId: string) => navigation?.openWorkspace({ workspaceId, serverId: host.id }), [navigation, host.id]);
@@ -587,23 +664,23 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             for (const cl of freeCards) {
               const target = nextCards.find((x) => x.id === cl.card.id);
               if (target) {
-                target.pos = clampPoint({ x: minX, y: cl.rect.y });
+                target.pos = clampWorldPoint({ x: minX, y: cl.rect.y });
                 target.updatedAt = now;
               }
             }
             for (const r of regs) {
-              nextRegions[r.workspace.id] = { pos: clampPoint({ x: minX, y: r.rect.y }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+              nextRegions[r.workspace.id] = { pos: clampWorldPoint({ x: minX, y: r.rect.y }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
             }
           } else if (mode === "top") {
             for (const cl of freeCards) {
               const target = nextCards.find((x) => x.id === cl.card.id);
               if (target) {
-                target.pos = clampPoint({ x: cl.rect.x, y: minY });
+                target.pos = clampWorldPoint({ x: cl.rect.x, y: minY });
                 target.updatedAt = now;
               }
             }
             for (const r of regs) {
-              nextRegions[r.workspace.id] = { pos: clampPoint({ x: r.rect.x, y: minY }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+              nextRegions[r.workspace.id] = { pos: clampWorldPoint({ x: r.rect.x, y: minY }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
             }
           } else {
             const ordered = [
@@ -615,11 +692,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               if (item.kind === "card") {
                 const target = nextCards.find((x) => x.id === item.id);
                 if (target) {
-                  target.pos = clampPoint({ x: minX, y: cursorY });
+                  target.pos = clampWorldPoint({ x: minX, y: cursorY });
                   target.updatedAt = now;
                 }
               } else {
-                nextRegions[item.id] = { pos: clampPoint({ x: minX, y: cursorY }), collapsed: b.regions[item.id]?.collapsed ?? false };
+                nextRegions[item.id] = { pos: clampWorldPoint({ x: minX, y: cursorY }), collapsed: b.regions[item.id]?.collapsed ?? false };
               }
               cursorY += item.rect.h + 20;
             }
@@ -646,19 +723,95 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
 
     // ---------- Drag & drop ----------
 
+    const onCardDragMove = useCallback((cardId: string, delta: Point) => {
+      const current = layoutRef.current;
+      if (!current) return;
+      const placed = current.cards.find((x) => x.card.id === cardId);
+      if (!placed) return;
+      const center: Point = {
+        x: placed.rect.x + delta.x + placed.rect.w / 2,
+        y: placed.rect.y + delta.y + placed.rect.h / 2,
+      };
+      const targetWsId = regionAt(current, center)?.workspace.id ?? null;
+      const sourceWsId = placed.card.workspaceId;
+      setCardDragTarget((cur) =>
+        cur && cur.cardId === cardId && cur.sourceWsId === sourceWsId && cur.targetWsId === targetWsId
+          ? cur
+          : { cardId, sourceWsId, targetWsId },
+      );
+    }, []);
+
+    const onCardDragEnd = useCallback((cardId: string) => {
+      setCardDragTarget((cur) => (cur?.cardId === cardId ? null : cur));
+    }, []);
+
+    const onAgentDragChange = useCallback((agentId: string, dragging: boolean) => {
+      setDraggingAgentId((cur) => (dragging ? agentId : cur === agentId ? null : cur));
+    }, []);
+
+    const onDropAgent = useCallback(
+      (workspaceId: string, agentId: string, delta: Point) => {
+        setDraggingAgentId((cur) => (cur === agentId ? null : cur));
+        const current = layoutRef.current;
+        if (!current) return;
+        const region = current.regions.find((r) => r.workspace.id === workspaceId);
+        if (!region) return;
+        const moved = computeSubtreeMovePositions(region, agentId, delta);
+        const count = Object.keys(moved).length;
+        if (count === 0) return;
+        update(
+          (b) => ({
+            ...b,
+            agentPos: { ...(b.agentPos ?? {}), ...moved },
+          }),
+          count > 1 ? L("Move session group", "移动会话树") : L("Move session card", "移动会话卡片"),
+        );
+      },
+      [update, L],
+    );
+
+    const resetWorkspaceAgents = useCallback(
+      (workspaceId: string) => {
+        const current = layoutRef.current;
+        const ids = new Set<string>();
+        const reg = current?.regions.find((r) => r.workspace.id === workspaceId);
+        if (reg) for (const n of reg.nodes) ids.add(n.agent.id);
+        if (snapshot) {
+          for (const a of snapshot.agents) {
+            if (a.workspaceId === workspaceId) ids.add(a.id);
+          }
+        }
+        if (ids.size === 0) return;
+        update((b) => {
+          if (!b.agentPos) return b;
+          const nextPos = { ...b.agentPos };
+          let removed = false;
+          for (const id of ids) {
+            if (id in nextPos) {
+              delete nextPos[id];
+              removed = true;
+            }
+          }
+          if (!removed) return b;
+          return { ...b, agentPos: nextPos };
+        }, L("Auto-arrange workspace sessions", "恢复工作区 session 自动排版"));
+      },
+      [snapshot, update, L],
+    );
+
     const onDrop = useCallback(
       (key: string, delta: Point) => {
         const current = layoutRef.current;
         if (!current) return;
         if (key === "ctrl") {
-          update((b) => ({ ...b, ctrlPos: clampPoint({ x: current.ctrl.x + delta.x, y: current.ctrl.y + delta.y }) }), L("Move control zone", "移动控制区"));
+          update((b) => ({ ...b, ctrlPos: clampWorldPoint({ x: current.ctrl.x + delta.x, y: current.ctrl.y + delta.y }) }), L("Move control zone", "移动控制区"));
           return;
         }
         if (key.startsWith("sec:")) {
           const secId = key.slice(4);
           const sec = current.sections.find((s) => s.section.id === secId);
           if (!sec) return;
-          const pos = clampPoint({ x: sec.rect.x + delta.x, y: sec.rect.y + delta.y });
+          const pos = clampWorldPoint({ x: sec.rect.x + delta.x, y: sec.rect.y + delta.y });
           update(
             (b) => ({ ...b, sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos } : s)) }),
             L(`Move section "${sec.section.title}"`, `移动分区「${sec.section.title}」`),
@@ -669,7 +822,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           const region = current.regions.find((r) => r.key === key);
           if (!region) return;
           const id = region.workspace.id;
-          const pos = clampPoint({ x: region.rect.x + delta.x, y: region.rect.y + delta.y });
+          const pos = clampWorldPoint({ x: region.rect.x + delta.x, y: region.rect.y + delta.y });
           update(
             (b) => ({ ...b, regions: { ...b.regions, [id]: { pos, collapsed: b.regions[id]?.collapsed ?? false } } }),
             L(`Move "${region.workspace.name}"`, `移动「${region.workspace.name}」`),
@@ -680,7 +833,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           const placed = current.cards.find((x) => `card:${x.card.id}` === key);
           if (!placed) return;
           const world = { x: placed.rect.x + delta.x, y: placed.rect.y + delta.y };
-          const target = placeCard(current, world, placed.card.kind);
+          const target = placeCard(current, world, placed.card.kind, { w: placed.rect.w, h: placed.rect.h });
           update(
             (b) => ({ ...b, cards: b.cards.map((x) => (x.id === placed.card.id ? { ...x, ...target, updatedAt: new Date().toISOString() } : x)) }),
             L("Move card", "移动卡片"),
@@ -700,11 +853,201 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         text: "",
         url: "",
         filePath: "",
+        imageId: null,
+        imageWidth: null,
+        imageHeight: null,
+        uploadingImage: false,
         color: cardKind === "note" ? "amber" : "default",
         done: false,
         target,
       });
     }, []);
+
+    // Drag-and-drop / paste external images directly onto the canvas.
+    const placeDroppedImages = useCallback(
+      (rawFiles: readonly unknown[], worldPos: Point) => {
+        if (!projectId) return;
+        void (async () => {
+          const { images, skipped, tooLarge } = await prepareWebImageFiles(rawFiles);
+          if (tooLarge > 0) {
+            toast.show(
+              L(
+                `${tooLarge} image${tooLarge === 1 ? "" : "s"} exceeded the 8 MB limit`,
+                `有 ${tooLarge} 张图片超过 8 MB 大小限制，已跳过`,
+              ),
+              { variant: "warning" },
+            );
+          }
+          if (images.length === 0) {
+            if (tooLarge === 0) {
+              toast.show(
+                L("Please drop image files (PNG, JPG, WebP, GIF, AVIF)", "请拖入图片文件（支持 PNG / JPG / WebP / GIF / AVIF）"),
+                { variant: "info" },
+              );
+            }
+            return;
+          }
+
+          const uploaded = await Promise.allSettled(
+            images.map(async (img) => {
+              const res = await uploadImage({
+                projectId,
+                mimeType: img.mimeType,
+                dataBase64: img.dataBase64,
+              });
+              primeImageCache(projectId, res.imageId, img.dataUri);
+              return { img, imageId: res.imageId };
+            }),
+          );
+
+          const ok: { img: (typeof images)[number]; imageId: string }[] = [];
+          let failed = 0;
+          for (const item of uploaded) {
+            if (item.status === "fulfilled") ok.push(item.value);
+            else failed++;
+          }
+          if (ok.length === 0) {
+            toast.error(L("Failed to save image onto canvas", "保存图片到画布失败"));
+            return;
+          }
+
+          const current = layoutRef.current;
+          const now = new Date().toISOString();
+          const created: Card[] = [];
+
+          // Center the first image at drop point; arrange multiple dropped images neatly without overlapping.
+          const firstSize = computeImageCardSize(ok[0].img.width, ok[0].img.height);
+          const firstTopLeft = { x: worldPos.x - firstSize.w / 2, y: worldPos.y - firstSize.h / 2 };
+          const firstTarget = current ? placeCard(current, firstTopLeft, "image", firstSize) : { workspaceId: null, pos: clampWorldPoint(firstTopLeft) };
+
+          let cursorX = firstTarget.pos.x;
+          let cursorY = firstTarget.pos.y;
+          for (let i = 0; i < ok.length; i++) {
+            const { img, imageId } = ok[i];
+            const size = computeImageCardSize(img.width, img.height);
+            const pos =
+              i === 0
+                ? firstTarget.pos
+                : firstTarget.workspaceId
+                  ? clampLanePoint({ x: cursorX, y: cursorY })
+                  : clampWorldPoint({ x: cursorX, y: cursorY });
+            created.push({
+              id: newId("c"),
+              kind: "image",
+              title: img.name || null,
+              text: "",
+              url: null,
+              filePath: null,
+              imageId,
+              imageWidth: img.width,
+              imageHeight: img.height,
+              size,
+              color: "default",
+              done: false,
+              workspaceId: firstTarget.workspaceId,
+              agentId: null,
+              pos,
+              createdBy: "user",
+              source: "user",
+              createdAt: now,
+              updatedAt: now,
+            });
+            if (firstTarget.workspaceId) {
+              cursorY = pos.y + size.h + 16;
+            } else {
+              cursorX = pos.x + size.w + 20;
+            }
+          }
+
+          update(
+            (b) => ({ ...b, cards: [...b.cards, ...created] }),
+            created.length === 1
+              ? L("Add image", "添加图片")
+              : L(`Add ${created.length} images`, `添加 ${created.length} 张图片`),
+          );
+          setSelectedCardId(created[0].id);
+          setSelectedRegionId(null);
+          setSelectedConnectorId(null);
+          setMultiCards([]);
+          setMultiRegions([]);
+
+          const extraWarn = skipped + failed > 0 ? L(` (${skipped + failed} skipped)`, `（跳过 ${skipped + failed} 项）`) : "";
+          toast.show(
+            created.length === 1
+              ? L(`Placed image on canvas${extraWarn}`, `已将图片放置到画布${extraWarn}`)
+              : L(`Placed ${created.length} images on canvas${extraWarn}`, `已将 ${created.length} 张图片放置到画布${extraWarn}`),
+            { variant: "success" },
+          );
+        })().catch((e: unknown) => {
+          toast.error(L(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`, `图片上传失败：${e instanceof Error ? e.message : String(e)}`));
+        });
+      },
+      [projectId, uploadImage, update, toast, L],
+    );
+
+    // Allow pasting clipboard screenshots (Ctrl/Cmd+V) directly onto the canvas.
+    const canCanvasImageDrop =
+      viewMode === "canvas" &&
+      !hostLayout.compact &&
+      dialog.kind === "none" &&
+      !settingsOpen &&
+      !wizardOpen &&
+      !searchOpen &&
+      !lightboxCardId;
+
+    useEffect(() => {
+      if (!canCanvasImageDrop) return;
+      return attachWebImagePaste((files) => {
+        const world = viewport.current?.centerWorld() ?? (layoutRef.current ? freeSpot(layoutRef.current) : { x: 80, y: 320 });
+        placeDroppedImages(files, world);
+      });
+    }, [canCanvasImageDrop, placeDroppedImages]);
+
+    const pickDialogImage = useCallback(() => {
+      if (!projectId) return;
+      void (async () => {
+        const files = await pickWebImageFiles({ multiple: false });
+        if (!files.length) return;
+        setDialog((cur) => (cur.kind === "card" ? { ...cur, uploadingImage: true } : cur));
+        try {
+          const { images, tooLarge } = await prepareWebImageFiles(files);
+          if (tooLarge > 0) {
+            toast.show(L("Image exceeds the 8 MB limit", "图片超过 8 MB 大小限制"), { variant: "warning" });
+            setDialog((cur) => (cur.kind === "card" ? { ...cur, uploadingImage: false } : cur));
+            return;
+          }
+          const picked = images[0];
+          if (!picked) {
+            toast.show(L("Please select an image file (PNG, JPG, WebP, GIF, AVIF)", "请选择图片文件（PNG / JPG / WebP / GIF / AVIF）"), { variant: "info" });
+            setDialog((cur) => (cur.kind === "card" ? { ...cur, uploadingImage: false } : cur));
+            return;
+          }
+          const res = await uploadImage({
+            projectId,
+            mimeType: picked.mimeType,
+            dataBase64: picked.dataBase64,
+          });
+          primeImageCache(projectId, res.imageId, picked.dataUri);
+          setDialog((cur) =>
+            cur.kind === "card"
+              ? {
+                  ...cur,
+                  cardKind: "image",
+                  imageId: res.imageId,
+                  imageWidth: picked.width,
+                  imageHeight: picked.height,
+                  url: "",
+                  title: cur.title || picked.name,
+                  uploadingImage: false,
+                }
+              : cur,
+          );
+        } catch (e: unknown) {
+          toast.error(L(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`, `图片上传失败：${e instanceof Error ? e.message : String(e)}`));
+          setDialog((cur) => (cur.kind === "card" ? { ...cur, uploadingImage: false } : cur));
+        }
+      })();
+    }, [projectId, uploadImage, toast, L]);
 
     const spawnFromDock = useCallback(
       (kind: DockItemKind, world: Point) => {
@@ -713,11 +1056,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         setOrganizeOpen(false);
         setInboxOpen(false);
         if (kind === "workspace") {
-          setDialog({ kind: "workspace", title: "", pos: clampPoint({ x: world.x - 180, y: world.y - 24 }), busy: false });
+          setDialog({ kind: "workspace", title: "", pos: clampWorldPoint({ x: world.x - 180, y: world.y - 24 }), busy: false });
           return;
         }
         if (kind === "section") {
-          setDialog({ kind: "section", sectionId: null, title: "", color: "blue", workspaceIds: [], pos: clampPoint({ x: world.x - 210, y: world.y - 40 }) });
+          setDialog({ kind: "section", sectionId: null, title: "", color: "blue", workspaceIds: [], pos: clampWorldPoint({ x: world.x - 210, y: world.y - 40 }) });
           return;
         }
         const size = CARD_SIZE[kind] ?? CARD_SIZE.note;
@@ -757,6 +1100,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           text: card.text,
           url: card.url ?? "",
           filePath: card.filePath ?? "",
+          imageId: card.imageId ?? null,
+          imageWidth: card.imageWidth ?? null,
+          imageHeight: card.imageHeight ?? null,
+          uploadingImage: false,
           color: card.color ?? (card.kind === "note" ? "amber" : "default"),
           done: card.done,
           target: { workspaceId: card.workspaceId, pos: card.pos },
@@ -825,7 +1172,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       (cardId: string) => {
         const current = layoutRef.current;
         const placed = current?.cards.find((x) => x.card.id === cardId);
-        const worldPos = placed ? clampPoint({ x: placed.rect.x + 20, y: placed.rect.y + 20 }) : { x: 20, y: 320 };
+        const worldPos = current && placed ? detachedCardWorldPos(current, placed) : { x: 20, y: 320 };
         update(
           (b) => ({
             ...b,
@@ -1004,6 +1351,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           (b) => ({
             ...b,
             regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
+            agentPos: {},
             sections: b.sections?.map((s) => ({ ...s, pos: null })),
           }),
           L("Tidy all", "整理全部"),
@@ -1035,7 +1383,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           setInboxOpen(false);
           setTodoOpen(false);
           setSearchOpen(false);
-          setChatAgentId(null);
+          setLightboxCardId(null);
+          closeChatDrawer();
           setDialog({ kind: "none" });
         },
       });
@@ -1050,6 +1399,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       deleteConnector,
       batchDeleteCards,
       clearAllSelections,
+      closeChatDrawer,
     ]);
 
     if (!projectId) return <Message theme={theme} text={L("Missing project parameter. Please open from the project list.", "缺少项目参数，请从项目列表进入。")} />;
@@ -1076,6 +1426,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     };
 
     const selectedCard = selectedCardId ? board.cards.find((x) => x.id === selectedCardId) ?? null : null;
+    const lightboxCard = lightboxCardId ? board.cards.find((x) => x.id === lightboxCardId && x.kind === "image") ?? null : null;
     const visualLinks = computeVisualLinks(layout, selectedCardId, showWires, board.connectors ?? []);
     const liveWorkspaces = snapshot.workspaces.filter((w) => !w.archived && w.id !== board.controlWorkspaceId);
     const focusedRegion = focusWsId ? layout.regions.find((r) => r.workspace.id === focusWsId) ?? null : null;
@@ -1084,10 +1435,11 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const hasMulti = multiCards.length + multiRegions.length >= 2;
 
     return (
-      <View style={{ flex: 1, backgroundColor: c.surface0 }}>
+      <View style={{ flex: 1, backgroundColor: c.surface0, overflow: "hidden" }}>
         {/* Compact Focus Mode (wireframes v0.4 §02b) */}
         {hostLayout.compact && focusedRegion ? (
           <CompactFocusView
+            projectId={projectId}
             theme={theme}
             region={focusedRegion}
             cards={board.cards.filter((x) => x.workspaceId === focusedRegion.workspace.id)}
@@ -1113,10 +1465,13 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 onScale={setScale}
                 onViewChange={onViewChange}
                 onMarqueeSelect={onMarqueeSelect}
+                imageDropEnabled={canCanvasImageDrop}
+                onImageDrop={placeDroppedImages}
                 onBackgroundTap={() => {
                   clearAllSelections();
                   setOrganizeOpen(false);
                   setInboxOpen(false);
+                  hoverPreviewRef.current?.closePreview();
                 }}
               >
                 <VisualLinksLayer
@@ -1163,7 +1518,15 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     selected={selectedRegionId === region.workspace.id}
                     multiSelected={multiRegionSet.has(region.workspace.id)}
                     connectingMode={Boolean(connectingFrom)}
-                    highlightedAgentId={selectedCard?.agentId ?? chatAgentId}
+                    dropTarget={
+                      cardDragTarget?.targetWsId === region.workspace.id
+                        ? cardDragTarget.sourceWsId === region.workspace.id
+                          ? "stay"
+                          : "attach"
+                        : null
+                    }
+                    highlightedAgentId={selectedCard?.agentId ?? (chatMode === "pinned" ? chatAgentId : null)}
+                    previewingAgentId={chatMode === "preview" ? chatAgentId : null}
                     compact={hostLayout.compact}
                     onSelect={(id) => {
                       if (connectingFrom) {
@@ -1187,6 +1550,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     }}
                     onOpenWorkspace={openWorkspace}
                     onOpenAgent={openAgentDrawer}
+                    onDropAgent={onDropAgent}
+                    onAgentDragChange={onAgentDragChange}
+                    onResetWorkspaceAgents={resetWorkspaceAgents}
+                    onAgentHoverChange={onAgentHoverChange}
                     onToggleArchivedSessions={toggleWorkspaceArchivedSessions}
                     onFocusCompact={hostLayout.compact ? (wsId) => setFocusWsId(wsId) : undefined}
                   />
@@ -1195,12 +1562,19 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 {layout.cards.map((card) => (
                   <CardView
                     key={card.card.id}
+                    projectId={projectId}
                     layout={card}
                     theme={theme}
                     zoom={zoom}
                     selected={selectedCardId === card.card.id}
                     multiSelected={multiCardSet.has(card.card.id)}
                     connectingMode={Boolean(connectingFrom)}
+                    dragDetaching={Boolean(
+                      cardDragTarget &&
+                        cardDragTarget.cardId === card.card.id &&
+                        cardDragTarget.sourceWsId !== null &&
+                        cardDragTarget.targetWsId === null,
+                    )}
                     onSelect={(id) => {
                       if (connectingFrom) {
                         finishConnect({ type: "card", id });
@@ -1213,7 +1587,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                       setMultiRegions([]);
                     }}
                     onDrop={onDrop}
+                    onDragMove={onCardDragMove}
+                    onDragEnd={onCardDragEnd}
                     onEdit={editCard}
+                    onPreviewImage={(id) => setLightboxCardId(id)}
                     onInlineSave={inlineSaveCard}
                     onResize={resizeCard}
                     onToggleDone={toggleDone}
@@ -1245,10 +1622,12 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   onImport={() => setWizardOpen(true)}
                   onStartMaster={onStartMaster}
                   onOpenAgent={openAgentDrawer}
+                  masterPreviewing={Boolean(master?.agentId && chatMode === "preview" && chatAgentId === master.agentId)}
+                  onAgentHoverChange={onAgentHoverChange}
                   onDispatchTask={() => openDispatch()}
                   onRunSidecar={onRunSidecar}
                   onOpenReports={() => {
-                    setChatAgentId(null);
+                    closeChatDrawer();
                     setTodoOpen(false);
                     setInboxTab("sidecar");
                     setInboxOpen(true);
@@ -1299,7 +1678,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 setTodoOpen((v) => !v);
                 setInboxOpen(false);
                 setOrganizeOpen(false);
-                setChatAgentId(null);
+                closeChatDrawer();
               }}
               inboxUnread={inboxUnread}
               inboxOpen={inboxOpen}
@@ -1307,7 +1686,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 setInboxOpen((v) => !v);
                 setTodoOpen(false);
                 setOrganizeOpen(false);
-                setChatAgentId(null);
+                closeChatDrawer();
               }}
               organizeOpen={organizeOpen}
               onToggleOrganize={() => {
@@ -1427,7 +1806,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   toast.show(L("Reverted batch canvas changes", "已撤销整批画布变更"), { variant: "success" });
                 }}
                 onOpenLog={() => {
-                  setChatAgentId(null);
+                  closeChatDrawer();
                   setTodoOpen(false);
                   setInboxTab("log");
                   setInboxOpen(true);
@@ -1443,7 +1822,10 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               hostId={host.id}
               agent={chatAgent}
               workspaceName={chatWorkspaceName}
-              onClose={() => setChatAgentId(null)}
+              mode={chatMode}
+              onPinPreview={pinChatPreview}
+              onHoverChange={onChatDrawerHoverChange}
+              onClose={closeChatDrawer}
               onOpenFullscreen={openAgentFullscreen}
               onRespondPermission={handleRespondPermission}
             />
@@ -1586,6 +1968,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 { kind: "workspace", icon: "FolderPlus", label: L("New workspace", "新建工作区"), hint: L("Create a Paseo workspace in this project", "在项目目录中创建 Paseo 工作区") },
                 { kind: "note", icon: "StickyNote", label: L("New note", "新建便签"), hint: L("Colored sticky note with Markdown support", "支持 Markdown 的彩色便签") },
                 { kind: "todo", icon: "CheckSquare", label: L("New todo", "新建待办"), hint: L("Checkable task item", "可勾选任务项") },
+                { kind: "image", icon: "Image", label: L("New image", "新建图片"), hint: L("Pin screenshots, diagrams, or image URLs", "贴入截图、架构图或图片链接") },
                 { kind: "link", icon: "Link2", label: L("New link", "新建链接"), hint: L("External doc or PR URL", "外部文档或 PR 地址") },
                 { kind: "file", icon: "FileText", label: L("New file card", "新建文件卡片"), hint: L("Pin key code or data files", "标注关键代码或数据文件") },
                 { kind: "section", icon: "Layers", label: L("New topic section", "新建主题分区"), hint: L("Group multiple workspaces by topic", "将多个工作区按主题归组") },
@@ -1687,7 +2070,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         >
           <Modal.Content contentContainerStyle={{ padding: 18, gap: 14 }}>
             {dialog.kind === "card" ? (
-              <CardDialogBody theme={theme} dialog={dialog} onChange={setDialog} />
+              <CardDialogBody theme={theme} projectId={projectId} dialog={dialog} onChange={setDialog} onPickImage={pickDialogImage} />
             ) : dialog.kind === "workspace" ? (
               <Field
                 theme={theme}
@@ -1757,10 +2140,13 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   (dialog.kind === "section" && !dialog.title.trim()) ||
                   (dialog.kind === "dispatch" && (dialog.busy || !dialog.task.trim())) ||
                   (dialog.kind === "card" &&
-                    !dialog.text.trim() &&
-                    !dialog.title.trim() &&
-                    !(dialog.cardKind === "link" && dialog.url.trim()) &&
-                    !(dialog.cardKind === "file" && dialog.filePath.trim()))
+                    (Boolean(dialog.uploadingImage) ||
+                      (dialog.cardKind === "image"
+                        ? !dialog.imageId && !dialog.url.trim()
+                        : !dialog.text.trim() &&
+                          !dialog.title.trim() &&
+                          !(dialog.cardKind === "link" && dialog.url.trim()) &&
+                          !(dialog.cardKind === "file" && dialog.filePath.trim()))))
                 }
                 label={
                   dialog.kind === "workspace"
@@ -1783,21 +2169,27 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                       update(
                         (b) => ({
                           ...b,
-                          cards: b.cards.map((x) =>
-                            x.id === id
-                              ? {
-                                  ...x,
-                                  kind: dialog.cardKind,
-                                  title: dialog.title.trim() || null,
-                                  text: dialog.text.trim(),
-                                  url: dialog.url.trim() || null,
-                                  filePath: dialog.filePath.trim() || null,
-                                  color: dialog.color,
-                                  done: dialog.done,
-                                  updatedAt: now,
-                                }
-                              : x,
-                          ),
+                          cards: b.cards.map((x) => {
+                            if (x.id !== id) return x;
+                            const imageChanged = dialog.cardKind === "image" && dialog.imageId !== (x.imageId ?? null);
+                            return {
+                              ...x,
+                              kind: dialog.cardKind,
+                              title: dialog.title.trim() || null,
+                              text: dialog.text.trim(),
+                              url: dialog.url.trim() || null,
+                              filePath: dialog.filePath.trim() || null,
+                              imageId: dialog.cardKind === "image" ? dialog.imageId : null,
+                              imageWidth: dialog.cardKind === "image" ? dialog.imageWidth : null,
+                              imageHeight: dialog.cardKind === "image" ? dialog.imageHeight : null,
+                              size: imageChanged
+                                ? computeImageCardSize(dialog.imageWidth, dialog.imageHeight, { hasCaption: Boolean(dialog.text.trim()) })
+                                : x.size,
+                              color: dialog.color,
+                              done: dialog.done,
+                              updatedAt: now,
+                            };
+                          }),
                         }),
                         L("Edit card", "编辑卡片"),
                       );
@@ -1809,6 +2201,13 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         text: dialog.text.trim(),
                         url: dialog.url.trim() || null,
                         filePath: dialog.filePath.trim() || null,
+                        imageId: dialog.cardKind === "image" ? dialog.imageId : null,
+                        imageWidth: dialog.cardKind === "image" ? dialog.imageWidth : null,
+                        imageHeight: dialog.cardKind === "image" ? dialog.imageHeight : null,
+                        size:
+                          dialog.cardKind === "image"
+                            ? computeImageCardSize(dialog.imageWidth, dialog.imageHeight, { hasCaption: Boolean(dialog.text.trim()) })
+                            : null,
                         color: dialog.color,
                         done: dialog.done,
                         workspaceId: dialog.target.workspaceId,
@@ -1901,6 +2300,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         ...b,
                         ctrlPos: null,
                         regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
+                        agentPos: {},
                         sections: b.sections?.map((s) => ({ ...s, pos: null })),
                       }),
                       L("Reset layout", "重置布局"),
@@ -1912,6 +2312,19 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             </View>
           </Modal.Content>
         </Modal>
+
+        {/* Full-size Image Lightbox Modal */}
+        <ImageLightboxModal
+          theme={theme}
+          projectId={projectId}
+          card={lightboxCard}
+          onClose={() => setLightboxCardId(null)}
+          onEdit={(id) => {
+            setLightboxCardId(null);
+            editCard(id);
+          }}
+          onOpenUrl={openUrl}
+        />
       </View>
     );
   };
@@ -1943,20 +2356,209 @@ function mdSnippets(L: <T>(en: T, zh: T) => T): readonly { label: string; insert
   ];
 }
 
-function CardDialogBody({
+function DialogImagePreview({
   theme,
-  dialog,
-  onChange,
+  projectId,
+  imageId,
+  url,
+  width,
+  height,
+  uploading,
+  onPickImage,
+  onClearImage,
 }: {
   theme: PluginTheme;
+  projectId: string;
+  imageId: string | null;
+  url: string;
+  width: number | null;
+  height: number | null;
+  uploading?: boolean;
+  onPickImage(): void;
+  onClearImage(): void;
+}) {
+  const c = theme.colors;
+  const { L } = useLang();
+  const { uri, loading } = useCardImageUri(projectId, imageId, url);
+
+  return (
+    <View style={{ gap: 8 }}>
+      <View
+        style={{
+          height: 170,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderStyle: uri ? "solid" : "dashed",
+          borderColor: uri ? c.border : withAlpha(c.accent, 0.55),
+          backgroundColor: c.surface0,
+          overflow: "hidden",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {uploading || loading ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>
+            {uploading ? L("Uploading image…", "正在保存图片…") : L("Loading preview…", "加载预览中…")}
+          </Text>
+        ) : uri ? (
+          <Image source={{ uri }} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+        ) : (
+          <View style={{ alignItems: "center", gap: 6, paddingHorizontal: 16 }}>
+            <Icon name="ImagePlus" size={24} color={c.accent} />
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, textAlign: "center" }}>
+              {Platform.OS === "web"
+                ? L("Choose a local image, paste an image URL, or drag images directly onto the canvas", "选择本地图片、填写图片链接，或直接将图片拖到画布中")
+                : L("Enter an image URL below to place an image on the canvas", "在下方输入图片链接即可在画布上放置图片")}
+            </Text>
+          </View>
+        )}
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        {Platform.OS === "web" ? (
+          <Pressable
+            accessibilityRole="button"
+            disabled={uploading}
+            onPress={onPickImage}
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 11,
+                paddingVertical: 6,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: c.accent,
+                backgroundColor: withAlpha(c.accent, 0.14),
+                opacity: uploading ? 0.5 : 1,
+              },
+              webCursor(uploading ? "default" : "pointer"),
+            ]}
+          >
+            <Icon name="Upload" size={13} color={c.accent} />
+            <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>
+              {imageId ? L("Replace image", "更换图片") : L("Choose local image", "选择本地图片")}
+            </Text>
+          </Pressable>
+        ) : null}
+        {imageId ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={onClearImage}
+            style={[
+              {
+                paddingHorizontal: 9,
+                paddingVertical: 6,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: c.border,
+                backgroundColor: c.surface1,
+              },
+              webCursor("pointer"),
+            ]}
+          >
+            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{L("Clear", "清除")}</Text>
+          </Pressable>
+        ) : null}
+        <View style={{ flex: 1 }} />
+        {width && height ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: 11.5, fontVariant: ["tabular-nums"] }}>
+            {width} × {height}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function ImageLightboxModal({
+  theme,
+  projectId,
+  card,
+  onClose,
+  onEdit,
+  onOpenUrl,
+}: {
+  theme: PluginTheme;
+  projectId: string;
+  card: Card | null;
+  onClose(): void;
+  onEdit(cardId: string): void;
+  onOpenUrl(url: string): void;
+}) {
+  const c = theme.colors;
+  const { L } = useLang();
+  const { uri, loading } = useCardImageUri(projectId, card?.imageId, card?.url);
+
+  return (
+    <Modal
+      title={card?.title || L("Image preview", "查看图片")}
+      open={Boolean(card)}
+      onOpenChange={(o) => !o && onClose()}
+    >
+      <Modal.Content contentContainerStyle={{ padding: 16, gap: 12 }}>
+        <View
+          style={{
+            height: 440,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c.surface0,
+            overflow: "hidden",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {uri ? (
+            <Image source={{ uri }} resizeMode="contain" style={{ width: "100%", height: "100%" }} />
+          ) : (
+            <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+              {loading ? L("Loading image…", "正在加载图片…") : L("Image unavailable", "图片暂不可用")}
+            </Text>
+          )}
+        </View>
+        {card?.text ? (
+          <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>{card.text}</Text>
+        ) : null}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          {card?.imageWidth && card?.imageHeight ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+              {card.imageWidth} × {card.imageHeight}
+            </Text>
+          ) : null}
+          <View style={{ flex: 1 }} />
+          {card?.url ? (
+            <ActionButton theme={theme} label={L("Open URL", "打开链接")} onPress={() => onOpenUrl(card.url!)} />
+          ) : null}
+          {card ? (
+            <ActionButton theme={theme} label={L("Edit", "编辑")} onPress={() => onEdit(card.id)} />
+          ) : null}
+          <ActionButton theme={theme} primary label={L("Close", "关闭")} onPress={onClose} />
+        </View>
+      </Modal.Content>
+    </Modal>
+  );
+}
+
+function CardDialogBody({
+  theme,
+  projectId,
+  dialog,
+  onChange,
+  onPickImage,
+}: {
+  theme: PluginTheme;
+  projectId: string;
   dialog: Extract<Dialog, { kind: "card" }>;
   onChange(d: Dialog): void;
+  onPickImage(): void;
 }) {
   const c = theme.colors;
   const { isZh, L } = useLang();
   const meta = cardKindMeta(dialog.cardKind, isZh);
   const [mdTab, setMdTab] = useState<"edit" | "preview">("edit");
   const isNote = dialog.cardKind === "note";
+  const isImage = dialog.cardKind === "image";
   const noteSwatch = cardSwatch(theme, dialog.color, "note");
   const snippets = mdSnippets(L);
 
@@ -1968,8 +2570,8 @@ function CardDialogBody({
   return (
     <View style={{ gap: 11 }}>
       {!dialog.cardId ? (
-        <View style={{ flexDirection: "row", gap: 6 }}>
-          {(["note", "todo", "link", "file"] as const).map((k) => {
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {(["note", "todo", "image", "link", "file"] as const).map((k) => {
             const on = dialog.cardKind === k;
             const kindMeta = cardKindMeta(k, isZh);
             return (
@@ -1979,11 +2581,13 @@ function CardDialogBody({
                 onPress={() => onChange({ ...dialog, cardKind: k, color: k === "note" && dialog.color === "default" ? "amber" : dialog.color })}
                 style={[
                   {
-                    flex: 1,
+                    flexGrow: 1,
+                    minWidth: 74,
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "center",
                     gap: 5,
+                    paddingHorizontal: 8,
                     paddingVertical: 6,
                     borderRadius: 8,
                     borderWidth: 1,
@@ -2001,6 +2605,20 @@ function CardDialogBody({
             );
           })}
         </View>
+      ) : null}
+
+      {isImage ? (
+        <DialogImagePreview
+          theme={theme}
+          projectId={projectId}
+          imageId={dialog.imageId}
+          url={dialog.url}
+          width={dialog.imageWidth}
+          height={dialog.imageHeight}
+          uploading={dialog.uploadingImage}
+          onPickImage={onPickImage}
+          onClearImage={() => onChange({ ...dialog, imageId: null, imageWidth: null, imageHeight: null })}
+        />
       ) : null}
 
       <Field theme={theme} label={L("Title (optional)", "标题（可选）")}>
@@ -2128,10 +2746,16 @@ function CardDialogBody({
       ) : (
         <Field
           theme={theme}
-          label={dialog.cardKind === "link" ? L("Description", "说明") : dialog.cardKind === "file" ? L("Notes (optional)", "备注（可选）") : L("Content", "内容")}
+          label={
+            dialog.cardKind === "link"
+              ? L("Description", "说明")
+              : dialog.cardKind === "file" || dialog.cardKind === "image"
+                ? L("Caption / Notes (optional)", "备注说明（可选）")
+                : L("Content", "内容")
+          }
         >
           <TextInput
-            autoFocus={dialog.cardKind !== "file"}
+            autoFocus={dialog.cardKind !== "file" && dialog.cardKind !== "image"}
             value={dialog.text}
             placeholder={meta.placeholder}
             placeholderTextColor={c.foregroundMuted}
@@ -2141,8 +2765,11 @@ function CardDialogBody({
         </Field>
       )}
 
-      {dialog.cardKind === "link" ? (
-        <Field theme={theme} label={L("URL", "网址")}>
+      {dialog.cardKind === "link" || dialog.cardKind === "image" ? (
+        <Field
+          theme={theme}
+          label={dialog.cardKind === "image" ? L("Image URL (optional if uploaded)", "图片网址（上传本地图片时可留空）") : L("URL", "网址")}
+        >
           <TextInput
             value={dialog.url}
             autoCapitalize="none"
@@ -2213,10 +2840,15 @@ function CardDialogBody({
       </Field>
 
       <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-        {L(
-          "Tip: Double-click a selected note/todo to edit inline, drag the bottom-right handle to resize, or click the link icon on the toolbar to connect elements.",
-          "提示：选中便签/待办后双击可直接内联编辑，拖动右下角手柄可调整大小，点工具条连线图标可与其他元素建立自由连线。",
-        )}
+        {isImage
+          ? L(
+              "Tip: Drag image files from your desktop directly onto the canvas, paste screenshots with Ctrl/Cmd+V, double-click an image card to view full size, or drag its corner handle to resize proportionally.",
+              "提示：支持直接从桌面拖拽图片到画布放置，也可在画布按 Ctrl/Cmd+V 粘贴截图；双击已选图片可查看大图，拖动右下角手柄可等比缩放。",
+            )
+          : L(
+              "Tip: Double-click a selected note/todo to edit inline, drag the bottom-right handle to resize, or click the link icon on the toolbar to connect elements.",
+              "提示：选中便签/待办后双击可直接内联编辑，拖动右下角手柄可调整大小，点工具条连线图标可与其他元素建立自由连线。",
+            )}
       </Text>
     </View>
   );

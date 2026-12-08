@@ -107,7 +107,7 @@ export const RegionSchema = z.object({
 });
 export type Region = z.infer<typeof RegionSchema>;
 
-export const CardKindSchema = z.enum(["note", "link", "todo", "file"]);
+export const CardKindSchema = z.enum(["note", "link", "todo", "file", "image"]);
 export type CardKind = z.infer<typeof CardKindSchema>;
 
 export const CardColorSchema = z.enum(["default", "amber", "blue", "green", "rose", "purple"]);
@@ -137,6 +137,12 @@ export const CardSchema = z.object({
   color: CardColorSchema.nullable().optional(),
   /** File path relative to project root when `kind === "file"`. */
   filePath: z.string().nullable().optional(),
+  /** Server-stored image asset id (`img_<hex>`) when `kind === "image"`. */
+  imageId: z.string().nullable().optional(),
+  /** Natural pixel width of an image card (used to preserve aspect ratio on canvas). */
+  imageWidth: z.number().int().positive().nullable().optional(),
+  /** Natural pixel height of an image card (used to preserve aspect ratio on canvas). */
+  imageHeight: z.number().int().positive().nullable().optional(),
   /** Optional semantic origin tag (useful for Sidecar / auto-detected cards). */
   source: CardSourceSchema.optional(),
   /** Optional custom size override for future resizable cards. */
@@ -198,6 +204,8 @@ export const BoardSchema = z.object({
   imported: z.array(z.string()),
   /** Keyed by workspace id. Missing entries use defaults. */
   regions: z.record(z.string(), RegionSchema),
+  /** Optional custom session positions (relative to their workspace body top-left) for manually dragged agent cards. */
+  agentPos: z.record(z.string(), PointSchema).optional(),
   cards: z.array(CardSchema),
   /** Optional thematic sections grouping multiple workspace regions. */
   sections: z.array(SectionSchema).optional(),
@@ -311,4 +319,33 @@ export const workspaceCreateRpc = defineRpc({
   name: "infinipanel.workspace.create",
   input: z.object({ projectId: z.string(), title: z.string(), pos: PointSchema.nullable() }),
   output: z.object({ workspaceId: z.string() }),
+});
+
+/** Persist a pasted/dropped/picked image asset outside board.json so board history stays lightweight. */
+export const imageUploadRpc = defineRpc({
+  name: "infinipanel.image.upload",
+  input: z.object({
+    projectId: z.string(),
+    mimeType: z.string(),
+    dataBase64: z.string(),
+  }),
+  output: z.object({
+    imageId: z.string(),
+    mimeType: z.string(),
+    bytes: z.number().int(),
+  }),
+});
+
+/** Fetch a persisted project image asset by id as base64 + mimeType. */
+export const imageGetRpc = defineRpc({
+  name: "infinipanel.image.get",
+  input: z.object({
+    projectId: z.string(),
+    imageId: z.string(),
+  }),
+  output: z.object({
+    imageId: z.string(),
+    mimeType: z.string(),
+    dataBase64: z.string(),
+  }),
 });

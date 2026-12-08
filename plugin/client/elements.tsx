@@ -1,19 +1,22 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState } from "react";
-import { Animated, Platform, Pressable, Text, View } from "react-native";
+import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
 import type { SidecarStatus } from "../shared/contracts";
+import { IMAGE_CARD_CHROME_H, IMAGE_CARD_PAD_X } from "../shared/images";
 import { stripMarkdown, toggleMarkdownTaskLine } from "../shared/markdown";
-import type { AgentView, CardColor, ConnectorEndpoint, Point } from "../shared/model";
+import type { AgentView, Card, CardColor, ConnectorEndpoint, Point } from "../shared/model";
 import type { MasterStatus } from "../shared/orchestration";
 import { AgentCard, Dot, toneColor } from "./agent-card";
 import { ago, prettyModel } from "./format";
 import { CardResizeHandle } from "./freeform-tools";
+import { useCardImageUri } from "./image-cache";
 import { ModelIcon } from "./model-icon";
 import { NoteMarkdown } from "./note-markdown";
 import { bucketLabel, cardKindMeta, swatchLabel, useLang } from "./i18n";
 import {
   G,
+  agentSubtreeIds,
   workspaceTone,
   type ArchiveLayout,
   type BandLabel,
@@ -27,7 +30,7 @@ import {
 } from "./layout";
 import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useDraggable, useRegionDragOffset, type ZoomLevel } from "./viewport";
-import { attachWebHover, webBottomFade, webCursor, webGlass, webShadow, webTransition } from "./web";
+import { attachWebHover, webBottomFade, webCursor, webGlass, webNoDrag, webShadow, webTransition } from "./web";
 
 export { Dot } from "./agent-card";
 
@@ -110,22 +113,81 @@ function ToneCounts({ theme, tones }: { theme: PluginTheme; tones: Partial<Recor
   );
 }
 
-function TreeEdges({ nodes, origin, color }: { nodes: TreeNode[]; origin: Point; color: string }) {
+function TreeEdges({
+  nodes,
+  origin,
+  color,
+  movingIds,
+  movingOffset,
+}: {
+  nodes: TreeNode[];
+  origin: Point;
+  color: string;
+  movingIds?: ReadonlySet<string> | null;
+  movingOffset?: Animated.ValueXY | null;
+}) {
   return (
     <>
       {nodes
         .filter((n) => n.parentRect)
         .map((n) => {
           const p = n.parentRect!;
-          const x = p.x - origin.x + 15;
-          const yTop = p.y - origin.y + p.h;
-          const yMid = n.rect.y - origin.y + 20;
-          const targetX = n.rect.x - origin.x;
-          return (
-            <View key={`e-${n.agent.id}`} pointerEvents="none" style={{ position: "absolute", left: 0, top: 0 }}>
-              <View style={{ position: "absolute", left: x, top: yTop, width: 1.5, height: Math.max(0, yMid - yTop), backgroundColor: color }} />
-              <View style={{ position: "absolute", left: x, top: yMid, width: Math.max(0, targetX - x), height: 1.5, backgroundColor: color }} />
-            </View>
+          const pLeft = p.x - origin.x;
+          const pTop = p.y - origin.y;
+          const cLeft = n.rect.x - origin.x;
+          const cTop = n.rect.y - origin.y;
+          const movesTogether = Boolean(
+            movingOffset && movingIds && movingIds.has(n.agent.id) && n.agent.parentId && movingIds.has(n.agent.parentId),
+          );
+          const wrap = (inner: React.ReactNode) =>
+            movesTogether && movingOffset ? (
+              <Animated.View
+                key={`e-${n.agent.id}`}
+                pointerEvents="none"
+                style={{ position: "absolute", left: 0, top: 0, zIndex: 30, transform: movingOffset.getTranslateTransform() }}
+              >
+                {inner}
+              </Animated.View>
+            ) : (
+              <View key={`e-${n.agent.id}`} pointerEvents="none" style={{ position: "absolute", left: 0, top: 0 }}>
+                {inner}
+              </View>
+            );
+
+          const stemX = pLeft + 15;
+          const pBottom = pTop + p.h;
+          const cMidY = cTop + 20;
+          if (cLeft >= stemX && cMidY >= pBottom) {
+            return wrap(
+              <>
+                <View style={{ position: "absolute", left: stemX, top: pBottom, width: 1.5, height: Math.max(0, cMidY - pBottom), backgroundColor: color }} />
+                <View style={{ position: "absolute", left: stemX, top: cMidY, width: Math.max(0, cLeft - stemX), height: 1.5, backgroundColor: color }} />
+              </>,
+            );
+          }
+
+          // Flexible 3-segment orthogonal connector when parent/child session cards were manually dragged.
+          const pCx = pLeft + p.w / 2;
+          const pCy = pTop + p.h / 2;
+          const cCx = cLeft + n.rect.w / 2;
+          const cCy = cTop + n.rect.h / 2;
+          const fromX = cCx >= pCx ? pLeft + p.w : pLeft;
+          const fromY = pCy;
+          const toX = cCx >= pCx ? cLeft : cLeft + n.rect.w;
+          const toY = cCy;
+          const midX = (fromX + toX) / 2;
+          const x1 = Math.min(fromX, midX);
+          const w1 = Math.abs(midX - fromX);
+          const minY = Math.min(fromY, toY);
+          const dy = Math.abs(toY - fromY);
+          const x2 = Math.min(midX, toX);
+          const w2 = Math.abs(toX - midX);
+          return wrap(
+            <>
+              {w1 > 1 ? <View style={{ position: "absolute", left: x1, top: fromY, width: w1, height: 1.5, backgroundColor: color }} /> : null}
+              {dy > 1 ? <View style={{ position: "absolute", left: midX, top: minY, width: 1.5, height: dy, backgroundColor: color }} /> : null}
+              {w2 > 1 ? <View style={{ position: "absolute", left: x2, top: toY, width: w2, height: 1.5, backgroundColor: color }} /> : null}
+            </>,
           );
         })}
     </>
@@ -151,7 +213,7 @@ export const VisualLinksLayer = memo(function VisualLinksLayer({
   if (!links.length) return null;
   const c = theme.colors;
   return (
-    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, zIndex: 4 }}>
+    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, overflow: "visible", zIndex: 4 }}>
       {links.map((link) => {
         const isCustom = link.kind === "custom";
         const isSelected = Boolean(link.connectorId && selectedConnectorId === link.connectorId);
@@ -425,7 +487,9 @@ export const RegionView = memo(function RegionView({
   selected,
   multiSelected,
   connectingMode,
+  dropTarget,
   highlightedAgentId,
+  previewingAgentId,
   compact,
   onSelect,
   onDrop,
@@ -436,6 +500,10 @@ export const RegionView = memo(function RegionView({
   onStartConnect,
   onOpenWorkspace,
   onOpenAgent,
+  onDropAgent,
+  onAgentDragChange,
+  onResetWorkspaceAgents,
+  onAgentHoverChange,
   onToggleArchivedSessions,
   onFocusCompact,
 }: {
@@ -445,7 +513,10 @@ export const RegionView = memo(function RegionView({
   selected: boolean;
   multiSelected?: boolean;
   connectingMode?: boolean;
+  /** Highlight cue while dragging a card whose center is over this workspace. */
+  dropTarget?: "attach" | "stay" | null;
   highlightedAgentId: string | null;
+  previewingAgentId?: string | null;
   compact: boolean;
   onSelect(workspaceId: string): void;
   onDrop(key: string, delta: Point): void;
@@ -456,6 +527,10 @@ export const RegionView = memo(function RegionView({
   onStartConnect?(from: ConnectorEndpoint, label: string): void;
   onOpenWorkspace(workspaceId: string): void;
   onOpenAgent(agentId: string): void;
+  onDropAgent?(workspaceId: string, agentId: string, delta: Point): void;
+  onAgentDragChange?(agentId: string, dragging: boolean): void;
+  onResetWorkspaceAgents?(workspaceId: string): void;
+  onAgentHoverChange?(agentId: string, hovered: boolean): void;
   onToggleArchivedSessions?(workspaceId: string): void;
   onFocusCompact?(workspaceId: string): void;
 }) {
@@ -465,6 +540,36 @@ export const RegionView = memo(function RegionView({
   const tone: Tone = ws.archived ? "archived" : workspaceTone(ws.status);
   const alert = tone === "need" || tone === "fail";
   const sharedOffset = useRegionDragOffset(ws.id);
+  const subtreeOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const [draggingSubtree, setDraggingSubtree] = useState<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
+  const draggingSubtreeRef = useRef<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
+
+  const handleAgentDragChange = (agentId: string, active: boolean) => {
+    if (active) {
+      const memberIds = agentSubtreeIds(region.nodes, agentId);
+      if (memberIds.size > 1) {
+        subtreeOffset.setValue({ x: 0, y: 0 });
+        const next = { rootId: agentId, memberIds };
+        draggingSubtreeRef.current = next;
+        setDraggingSubtree(next);
+      } else {
+        draggingSubtreeRef.current = null;
+        setDraggingSubtree(null);
+      }
+    } else {
+      subtreeOffset.setValue({ x: 0, y: 0 });
+      draggingSubtreeRef.current = null;
+      setDraggingSubtree(null);
+    }
+    onAgentDragChange?.(agentId, active);
+  };
+
+  const handleAgentDragMove = (agentId: string, delta: Point) => {
+    if (draggingSubtreeRef.current?.rootId === agentId) {
+      subtreeOffset.setValue(delta);
+    }
+  };
+
   const drag = useDraggable({
     enabled: !ws.archived && !connectingMode,
     sharedOffset,
@@ -479,15 +584,18 @@ export const RegionView = memo(function RegionView({
   const r = region.rect;
   const far = zoom === "far";
   const isActive = selected || Boolean(multiSelected);
-  const border = connectingMode
-    ? withAlpha(c.accent, 0.85)
-    : isActive
-      ? c.accent
-      : alert
-        ? toneColor(theme, tone)
-        : tone === "run"
-          ? withAlpha(c.accent, 0.72)
-          : withAlpha(c.border, 1);
+  const isDropHighlight = Boolean(dropTarget) && !region.collapsed && !ws.archived;
+  const border = isDropHighlight
+    ? c.accent
+    : connectingMode
+      ? withAlpha(c.accent, 0.85)
+      : isActive
+        ? c.accent
+        : alert
+          ? toneColor(theme, tone)
+          : tone === "run"
+            ? withAlpha(c.accent, 0.72)
+            : withAlpha(c.border, 1);
 
   if (region.collapsed) {
     return (
@@ -554,17 +662,71 @@ export const RegionView = memo(function RegionView({
           width: r.w,
           height: r.h,
           borderRadius: 20,
-          borderWidth: alert || selected ? 2 : 1.5,
+          borderWidth: isDropHighlight ? 2.5 : alert || selected ? 2 : 1.5,
           borderStyle: "dashed",
           borderColor: border,
-          backgroundColor: withAlpha(c.surface1, 0.94),
+          backgroundColor:
+            dropTarget === "attach"
+              ? withAlpha(c.accent, 0.08)
+              : withAlpha(c.surface1, 0.94),
           opacity: ws.archived ? 0.75 : drag.dragging ? 0.92 : 1,
-          zIndex: drag.dragging ? 24 : selected ? 6 : 3,
+          zIndex: drag.dragging ? 24 : isDropHighlight ? 10 : selected ? 6 : 3,
           transform: drag.offset.getTranslateTransform(),
         },
-        webShadow(drag.dragging ? "lg" : "sm"),
+        webShadow(drag.dragging || dropTarget === "attach" ? "lg" : "sm"),
+        webTransition("border-color 140ms ease, background-color 140ms ease"),
       ]}
     >
+      {/* Floating dashed snap cue when dragging a card over this workspace */}
+      {isDropHighlight && !far ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: -15,
+            left: 0,
+            right: 0,
+            alignItems: "center",
+            zIndex: 40,
+          }}
+        >
+          <View
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 3.5,
+                borderRadius: 999,
+                borderWidth: 1.5,
+                borderStyle: "dashed",
+                borderColor: c.accent,
+                backgroundColor: dropTarget === "attach" ? c.accent : c.surface0,
+              },
+              webShadow("md"),
+            ]}
+          >
+            <Icon
+              name={dropTarget === "attach" ? "ArrowDownToLine" : "Move"}
+              size={11}
+              color={dropTarget === "attach" ? c.accentForeground : c.accent}
+            />
+            <Text
+              numberOfLines={1}
+              style={{
+                color: dropTarget === "attach" ? c.accentForeground : c.accent,
+                fontSize: 11,
+                fontWeight: "600",
+              }}
+            >
+              {dropTarget === "attach"
+                ? L(`Drop to attach to "${ws.name}"`, `松手吸附到「${ws.name}」`)
+                : L("Inside workspace · Drag past border to detach", "位于工作区内 · 拖出边框放到底层画布")}
+            </Text>
+          </View>
+        </View>
+      ) : null}
       {/* Header: left side drags, right side holds crisp non-conflicting action icons */}
       <View
         style={{
@@ -609,6 +771,15 @@ export const RegionView = memo(function RegionView({
             ) : null}
             {!ws.archived ? <IconAction theme={theme} icon="Send" label={L("Dispatch task in this workspace", "在此工作区派发任务")} onPress={() => onQuickDispatch(ws.id)} /> : null}
             {!ws.archived ? <IconAction theme={theme} icon="Plus" label={L("Add card to this workspace", "在此工作区添加卡片")} onPress={() => onQuickAddCard(ws.id)} /> : null}
+            {region.hasPinnedAgents && !ws.archived && onResetWorkspaceAgents ? (
+              <IconAction
+                theme={theme}
+                icon="LayoutGrid"
+                label={L("Auto-arrange sessions in this workspace", "恢复本工作区 session 自动排版")}
+                onPress={() => onResetWorkspaceAgents(ws.id)}
+                tint={c.accent}
+              />
+            ) : null}
             {region.pinned && !ws.archived ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
             <IconAction theme={theme} icon="ChevronDown" label={L("Collapse workspace", "收起工作区")} onPress={() => onToggle(ws.id)} />
             <IconAction theme={theme} icon="ArrowUpRight" label={L("Open workspace", "打开工作区")} onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
@@ -617,18 +788,45 @@ export const RegionView = memo(function RegionView({
       </View>
 
       {/* Agent trees rendered in local coords so they glide with the region during drag */}
-      <TreeEdges nodes={region.nodes} origin={r} color={withAlpha(c.border, 0.9)} />
-      {region.nodes.map((node) => (
-        <AgentCard
-          key={node.agent.id}
-          node={node}
-          theme={theme}
-          detail={!far}
-          origin={r}
-          highlighted={highlightedAgentId === node.agent.id}
-          onOpen={onOpenAgent}
-        />
-      ))}
+      <TreeEdges
+        nodes={region.nodes}
+        origin={r}
+        color={withAlpha(c.border, 0.9)}
+        movingIds={draggingSubtree?.memberIds ?? null}
+        movingOffset={draggingSubtree ? subtreeOffset : null}
+      />
+      {region.nodes.map((node) => {
+        const followsParent = Boolean(
+          draggingSubtree && draggingSubtree.rootId !== node.agent.id && draggingSubtree.memberIds.has(node.agent.id),
+        );
+        return (
+          <AgentCard
+            key={node.agent.id}
+            node={node}
+            theme={theme}
+            detail={!far}
+            origin={r}
+            highlighted={highlightedAgentId === node.agent.id}
+            previewing={previewingAgentId === node.agent.id}
+            draggable={!ws.archived && !connectingMode && Boolean(onDropAgent)}
+            followOffset={followsParent ? subtreeOffset : null}
+            onOpen={onOpenAgent}
+            onDrop={
+              onDropAgent
+                ? (agentId, delta) => {
+                    subtreeOffset.setValue({ x: 0, y: 0 });
+                    draggingSubtreeRef.current = null;
+                    setDraggingSubtree(null);
+                    onDropAgent(ws.id, agentId, delta);
+                  }
+                : undefined
+            }
+            onDragMove={handleAgentDragMove}
+            onDragChange={handleAgentDragChange}
+            onHoverChange={onAgentHoverChange}
+          />
+        );
+      })}
 
       {region.nodes.length === 0 && region.cardCount === 0 && !far ? (
         <View style={{ position: "absolute", left: 16, right: 16, top: G.regionHeader + 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
@@ -753,18 +951,104 @@ export const RegionView = memo(function RegionView({
   );
 });
 
-// ---------- Freeform Card (Sticky Note / Todo / Link / File) with Contextual Action Bar ----------
+// ---------- Freeform Card (Sticky Note / Todo / Link / File / Image) with Contextual Action Bar ----------
+
+function ImageCardBody({
+  projectId,
+  card,
+  theme,
+  width,
+  height,
+  far,
+  dragging,
+  panHandlers,
+}: {
+  projectId: string;
+  card: Card;
+  theme: PluginTheme;
+  width: number;
+  height: number;
+  far: boolean;
+  dragging: boolean;
+  panHandlers: object;
+}) {
+  const c = theme.colors;
+  const { L } = useLang();
+  const { uri, loading, error } = useCardImageUri(projectId, card.imageId, card.url);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [uri]);
+
+  const hasCaption = Boolean(card.text.trim());
+  const captionH = hasCaption ? 26 : 0;
+  const innerW = Math.max(100, width - IMAGE_CARD_PAD_X);
+  const ratio = card.imageWidth && card.imageHeight ? card.imageWidth / card.imageHeight : null;
+  const imgH = ratio
+    ? Math.max(80, Math.round(innerW / ratio))
+    : Math.max(100, height - IMAGE_CARD_CHROME_H - captionH);
+
+  return (
+    <View {...panHandlers} style={[{ gap: 5 }, webCursor(dragging ? "grabbing" : "grab")]}>
+      <View
+        style={{
+          width: "100%",
+          height: imgH,
+          borderRadius: 8,
+          overflow: "hidden",
+          backgroundColor: withAlpha(c.surface0, 0.72),
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {uri && !imgFailed ? (
+          <Image
+            source={{ uri }}
+            resizeMode="contain"
+            onError={() => setImgFailed(true)}
+            style={[{ width: "100%", height: "100%" }, webNoDrag()]}
+          />
+        ) : loading ? (
+          <View style={{ alignItems: "center", gap: 6, padding: 12 }}>
+            <Icon name="Image" size={20} color={c.foregroundMuted} />
+            {!far ? <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{L("Loading image…", "正在加载图片…")}</Text> : null}
+          </View>
+        ) : (
+          <View style={{ alignItems: "center", gap: 6, padding: 12 }}>
+            <Icon name="ImageOff" size={20} color={c.foregroundMuted} />
+            {!far ? (
+              <Text numberOfLines={2} style={{ color: c.foregroundMuted, fontSize: 11, textAlign: "center" }}>
+                {error || imgFailed ? L("Unable to load image", "图片加载失败") : L("No image selected", "尚未选择图片")}
+              </Text>
+            ) : null}
+          </View>
+        )}
+      </View>
+      {hasCaption && !far ? (
+        <Text numberOfLines={2} style={{ color: c.foreground, fontSize: 12, lineHeight: 16.5, paddingHorizontal: 2 }}>
+          {card.text}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 export const CardView = memo(function CardView({
+  projectId,
   layout,
   theme,
   zoom,
   selected,
   multiSelected,
   connectingMode,
+  dragDetaching,
   onSelect,
   onDrop,
+  onDragMove,
+  onDragEnd,
   onEdit,
+  onPreviewImage,
   onInlineSave,
   onResize,
   onToggleDone,
@@ -775,15 +1059,21 @@ export const CardView = memo(function CardView({
   onDetach,
   onDelete,
 }: {
+  projectId: string;
   layout: CardLayout;
   theme: PluginTheme;
   zoom: ZoomLevel;
   selected: boolean;
   multiSelected?: boolean;
   connectingMode?: boolean;
+  /** True while this workspace-anchored card is being dragged outside all workspaces onto the free canvas. */
+  dragDetaching?: boolean;
   onSelect(cardId: string): void;
   onDrop(key: string, delta: Point): void;
+  onDragMove?(cardId: string, delta: Point): void;
+  onDragEnd?(cardId: string): void;
   onEdit(cardId: string): void;
+  onPreviewImage?(cardId: string): void;
   onInlineSave(cardId: string, text: string): void;
   onResize(cardId: string, size: { w: number; h: number }): void;
   onToggleDone(cardId: string): void;
@@ -810,7 +1100,13 @@ export const CardView = memo(function CardView({
   useEffect(() => attachWebHover(cardShellRef.current, setHovered), []);
 
   const canInline = card.kind === "note" || card.kind === "todo";
+  const isImage = card.kind === "image";
   const startInline = () => {
+    if (isImage) {
+      if (onPreviewImage) onPreviewImage(card.id);
+      else onEdit(card.id);
+      return;
+    }
     if (!canInline) {
       onEdit(card.id);
       return;
@@ -841,7 +1137,15 @@ export const CardView = memo(function CardView({
         onSelect(card.id);
       }
     },
-    onDrop: (d) => onDrop(key, d),
+    onDragMove: (d) => onDragMove?.(card.id, d),
+    onDragChange: (active) => {
+      if (active) onDragMove?.(card.id, { x: 0, y: 0 });
+      else onDragEnd?.(card.id);
+    },
+    onDrop: (d) => {
+      onDragEnd?.(card.id);
+      onDrop(key, d);
+    },
   });
 
   const translateX = regionOffset ? Animated.add(drag.offset.x, regionOffset.x) : drag.offset.x;
@@ -881,6 +1185,45 @@ export const CardView = memo(function CardView({
         transform: [{ translateX }, { translateY }],
       }}
     >
+      {/* Floating cue above card when dragging it outside its workspace onto the underlying canvas */}
+      {drag.dragging && dragDetaching && zoom !== "far" ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: -32,
+            left: 0,
+            right: 0,
+            alignItems: "center",
+            zIndex: 45,
+          }}
+        >
+          <View
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 3.5,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderStyle: "dashed",
+                borderColor: c.statusSuccess,
+                backgroundColor: glass.bg,
+              },
+              webGlass(10),
+              webShadow("md"),
+            ]}
+          >
+            <Icon name="ExternalLink" size={11} color={c.statusSuccess} />
+            <Text numberOfLines={1} style={{ color: c.statusSuccess, fontSize: 11, fontWeight: "600" }}>
+              {L("Release to place on canvas", "松手放到底层画布")}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
       {/* Apple Freeform contextual floating bar right above the selected card */}
       {selected && !multiSelected && !drag.dragging && !inlineEditing && zoom !== "far" ? (
         <View
@@ -931,6 +1274,9 @@ export const CardView = memo(function CardView({
             );
           })}
           <View style={{ width: 1, height: 14, backgroundColor: c.border, marginHorizontal: 2 }} />
+          {isImage && onPreviewImage ? (
+            <IconAction theme={theme} icon="Maximize2" label={L("View full size", "查看大图")} onPress={() => onPreviewImage(card.id)} size={13} />
+          ) : null}
           <IconAction theme={theme} icon="Pencil" label={L("Edit card", "编辑卡片")} onPress={() => onEdit(card.id)} size={13} />
           <IconAction
             theme={theme}
@@ -996,14 +1342,19 @@ export const CardView = memo(function CardView({
             />
           ) : null}
 
-          <View style={{ padding: 10, gap: 5, flex: inlineEditing ? 1 : undefined }}>
+          <View style={{ padding: isImage ? 6 : 10, gap: isImage ? 4 : 5, flex: inlineEditing ? 1 : undefined }}>
         {/* Header drag handle */}
         <View
           {...drag.panHandlers}
-          style={[{ flexDirection: "row", alignItems: "center", gap: 5 }, webCursor(drag.dragging ? "grabbing" : "grab")]}
+          style={[
+            { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: isImage ? 3 : 0 },
+            webCursor(drag.dragging ? "grabbing" : "grab"),
+          ]}
         >
           <Icon name={meta.icon} size={12} color={swatch.strip} />
-          <Text style={{ color: c.foregroundMuted, fontSize: 10.5, fontWeight: "500" }}>{meta.label}</Text>
+          <Text numberOfLines={1} style={{ color: isImage && card.title ? c.foreground : c.foregroundMuted, fontSize: 10.5, fontWeight: "500", flexShrink: 1 }}>
+            {isImage && card.title ? card.title : meta.label}
+          </Text>
           {sourceLabel ? (
             <View
               style={{
@@ -1019,6 +1370,11 @@ export const CardView = memo(function CardView({
             </View>
           ) : null}
           <View style={{ flex: 1 }} />
+          {isImage && (hovered || selected) && card.imageWidth && card.imageHeight && zoom !== "far" ? (
+            <Text style={{ color: c.foregroundMuted, fontSize: 9.5, fontVariant: ["tabular-nums"] }}>
+              {card.imageWidth}×{card.imageHeight}
+            </Text>
+          ) : null}
           {inlineEditing ? (
             <Pressable
               accessibilityRole="button"
@@ -1103,6 +1459,17 @@ export const CardView = memo(function CardView({
               </Text>
             </View>
           </View>
+        ) : card.kind === "image" ? (
+          <ImageCardBody
+            projectId={projectId}
+            card={card}
+            theme={theme}
+            width={displayW}
+            height={displayH}
+            far={zoom === "far"}
+            dragging={drag.dragging}
+            panHandlers={drag.panHandlers}
+          />
         ) : card.kind === "file" ? (
           <View {...drag.panHandlers} style={[{ gap: 3 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
             <Text numberOfLines={1} style={{ color: c.foreground, fontSize: zoom === "far" ? 17 : 12.5, fontWeight: "600" }}>
@@ -1223,6 +1590,11 @@ export const CardView = memo(function CardView({
           theme={theme}
           width={displayW}
           height={displayH}
+          aspectRatio={isImage && card.imageWidth && card.imageHeight ? card.imageWidth / card.imageHeight : null}
+          chromeWidth={isImage ? IMAGE_CARD_PAD_X : 0}
+          chromeHeight={isImage ? IMAGE_CARD_CHROME_H + (card.text.trim() ? 26 : 0) : 0}
+          maxWidth={isImage ? 960 : undefined}
+          maxHeight={isImage ? 820 : undefined}
           onPreview={setPreviewSize}
           onCommit={(size) => onResize(card.id, size)}
         />
@@ -1249,6 +1621,8 @@ export const ControlZone = memo(function ControlZone({
   onImport,
   onStartMaster,
   onOpenAgent,
+  masterPreviewing,
+  onAgentHoverChange,
   onDispatchTask,
   onRunSidecar,
   onOpenReports,
@@ -1269,6 +1643,8 @@ export const ControlZone = memo(function ControlZone({
   onImport(): void;
   onStartMaster(): void;
   onOpenAgent(agentId: string): void;
+  masterPreviewing?: boolean;
+  onAgentHoverChange?(agentId: string, hovered: boolean): void;
   onDispatchTask(): void;
   onRunSidecar(): void;
   onOpenReports(): void;
@@ -1277,10 +1653,21 @@ export const ControlZone = memo(function ControlZone({
   const c = theme.colors;
   const { isZh, L } = useLang();
   const drag = useDraggable({ enabled: true, onDrop: (d) => onDrop("ctrl", d) });
-  const hasMaster = Boolean(master?.agentId);
+  const masterAgentId = master?.agentId ?? null;
+  const hasMaster = Boolean(masterAgentId);
   const masterRunning = masterAgent?.status === "running" || masterAgent?.status === "initializing";
   const sidecarTone: Tone =
     sidecar?.state === "running" ? "run" : sidecar?.state === "error" ? "fail" : sidecar?.enabled ? "review" : "idle";
+
+  const masterCardRef = useRef<View | null>(null);
+  const onHoverRef = useRef(onAgentHoverChange);
+  onHoverRef.current = onAgentHoverChange;
+  const hasHover = Boolean(onAgentHoverChange);
+
+  useEffect(() => {
+    if (!masterAgentId || !hasHover) return;
+    return attachWebHover(masterCardRef.current, (over) => onHoverRef.current?.(masterAgentId, over), { ignoreWhilePressed: true });
+  }, [masterAgentId, hasHover]);
 
   return (
     <Animated.View
@@ -1324,15 +1711,19 @@ export const ControlZone = memo(function ControlZone({
 
       {/* Master Card */}
       <View
-        style={{
-          borderRadius: 12,
-          borderWidth: 1,
-          borderStyle: hasMaster ? "solid" : "dashed",
-          borderColor: hasMaster ? withAlpha(c.accent, 0.55) : c.border,
-          backgroundColor: c.surface2,
-          padding: 10,
-          gap: 7,
-        }}
+        ref={masterCardRef}
+        style={[
+          {
+            borderRadius: 12,
+            borderWidth: masterPreviewing ? 1.5 : 1,
+            borderStyle: masterPreviewing || !hasMaster ? "dashed" : "solid",
+            borderColor: masterPreviewing ? c.accent : hasMaster ? withAlpha(c.accent, 0.55) : c.border,
+            backgroundColor: c.surface2,
+            padding: 10,
+            gap: 7,
+          },
+          webTransition("border-color 140ms ease"),
+        ]}
       >
         <Pressable
           accessibilityRole="button"
@@ -1343,6 +1734,22 @@ export const ControlZone = memo(function ControlZone({
           <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
             <Dot theme={theme} tone={masterRunning ? "run" : hasMaster ? "review" : "idle"} />
             <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>Master</Text>
+            {masterPreviewing ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 3,
+                  paddingHorizontal: 5,
+                  paddingVertical: 1.5,
+                  borderRadius: 6,
+                  backgroundColor: withAlpha(c.accent, 0.16),
+                }}
+              >
+                <Icon name="Eye" size={10} color={c.accent} />
+                <Text style={{ color: c.accent, fontSize: 10, fontWeight: "600" }}>{L("Preview", "预览")}</Text>
+              </View>
+            ) : null}
             {master ? (
               <View
                 style={{

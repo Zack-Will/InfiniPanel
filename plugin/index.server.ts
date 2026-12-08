@@ -5,6 +5,8 @@ import {
   boardRevertBatchRpc,
   boardRevertRpc,
   boardSaveRpc,
+  imageGetRpc,
+  imageUploadRpc,
   prefsGetRpc,
   prefsSetRpc,
   projectsRpc,
@@ -12,6 +14,7 @@ import {
   workspaceCreateRpc,
 } from "./shared/model";
 import { createWorkspaceRegion } from "./server/actions";
+import { readProjectImage, saveProjectImage } from "./server/images";
 import { registerOrchestration } from "./server/orchestration";
 import { buildSnapshot, listProjects, listWorkspaces, toProjectView } from "./server/snapshot";
 import { getOrCreateBoard, hasStoredBoard, readPrefs, revertBatch, revertBoard, saveBoard, updatePrefs } from "./server/store";
@@ -50,6 +53,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(workspaceCreateRpc, ({ projectId, title, pos }, { paseo }) =>
     createWorkspaceRegion(paseo, { projectId, title, pos, actor: "user" }),
   );
+
+  server.handle(imageUploadRpc, (input) => saveProjectImage(input));
+  server.handle(imageGetRpc, (input) => readProjectImage(input));
 
   return () => {
     stopOrchestration();

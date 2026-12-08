@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { computeLayout, trayWorkspaces, isOnCanvas, regionAt, G } from "../client/layout";
+import {
+  agentSubtreeIds,
+  computeLayout,
+  computeSubtreeMovePositions,
+  trayWorkspaces,
+  isOnCanvas,
+  regionAt,
+  resolveCardPlacement,
+  detachedCardWorldPos,
+  G,
+} from "../client/layout";
 import { applyImport } from "../client/import-logic";
 import { emptyBoard, type Board, type Snapshot, type AgentView, type WorkspaceView, type Card } from "../shared/model";
 
@@ -101,4 +111,126 @@ const col = L.regions.find((x) => x.workspace.id === "old1")!;
 assert.ok(col.collapsed && col.rect.h === G.capsuleH);
 assert.equal(regionAt(L, { x: col.rect.x + 5, y: col.rect.y + 5 }), null);
 assert.equal(isOnCanvas(board, ws("late", "done", { kind: "archived", archived: true, lastActivityAt: "2026-11-07T00:00:00Z" })), true);
+
+// Dragging cards out of a workspace group onto the underlying canvas (including negative coords above/left of top groups).
+{
+  const topBoard: Board = {
+    ...board,
+    sections: [{ id: "sec1", title: "Top Group", workspaceIds: ["new1"], collapsed: false, pos: null }],
+    cards: [card("c_in", "new1", 0, 0)],
+  };
+  const topLayout = computeLayout(topBoard, snapshot);
+  const topRegion = topLayout.regions.find((x) => x.workspace.id === "new1")!;
+  const placedIn = topLayout.cards.find((x) => x.card.id === "c_in")!;
+
+  // 1. Dragging UP above the top section/workspace (negative y) detaches cleanly and preserves negative y.
+  const droppedAbove = resolveCardPlacement(topLayout, { x: placedIn.rect.x, y: -160 }, "note", { w: placedIn.rect.w, h: placedIn.rect.h });
+  assert.equal(droppedAbove.workspaceId, null);
+  assert.deepEqual(droppedAbove.pos, { x: Math.round(placedIn.rect.x), y: -160 });
+
+  // 2. Dragging RIGHT so the card center crosses past the workspace right edge detaches even if top-left is still inside.
+  const rightEdgeWorldX = topRegion.rect.x + topRegion.rect.w - placedIn.rect.w / 2 + 10;
+  assert.ok(rightEdgeWorldX + 60 < topRegion.rect.x + topRegion.rect.w, "top-left probe would have stayed trapped inside");
+  const droppedRight = resolveCardPlacement(topLayout, { x: rightEdgeWorldX, y: placedIn.rect.y }, "note", { w: placedIn.rect.w, h: placedIn.rect.h });
+  assert.equal(droppedRight.workspaceId, null);
+  assert.equal(droppedRight.pos.x, Math.round(rightEdgeWorldX));
+
+  // 3. Dragging DOWN past bottom border using actual card height (e.g. tall image card) detaches cleanly.
+  const imgSize = { w: 340, h: 260 };
+  const bottomWorldY = topRegion.rect.y + topRegion.rect.h - imgSize.h / 2 + 8;
+  const droppedDown = resolveCardPlacement(topLayout, { x: placedIn.rect.x, y: bottomWorldY }, "image", imgSize);
+  assert.equal(droppedDown.workspaceId, null);
+  assert.equal(droppedDown.pos.y, Math.round(bottomWorldY));
+
+  // 4. Dragging LEFT past origin into negative x detaches cleanly and preserves negative x.
+  const droppedLeft = resolveCardPlacement(topLayout, { x: -240, y: 120 }, "note", { w: 248, h: 124 });
+  assert.equal(droppedLeft.workspaceId, null);
+  assert.deepEqual(droppedLeft.pos, { x: -240, y: 120 });
+
+  // 5. Explicit Detach places the card completely outside its workspace so nudging it does not re-capture it.
+  const detachedPos = detachedCardWorldPos(topLayout, placedIn);
+  assert.ok(detachedPos.x > topRegion.rect.x + topRegion.rect.w);
+  const afterDetach = resolveCardPlacement(topLayout, detachedPos, "note", { w: placedIn.rect.w, h: placedIn.rect.h });
+  assert.equal(afterDetach.workspaceId, null);
+
+  // 6. Dropping a free card with its center inside an open workspace attaches cleanly into its lane (>= 0).
+  const droppedInside = resolveCardPlacement(
+    topLayout,
+    { x: topRegion.rect.x + 12, y: topRegion.rect.y + 80 },
+    "note",
+    { w: 248, h: 124 },
+  );
+  assert.equal(droppedInside.workspaceId, "new1");
+  assert.ok(droppedInside.pos.x >= 0 && droppedInside.pos.y >= 0);
+
+  // 7. Layout bounds accurately expand to cover negative free-card world coordinates.
+  const negBoard: Board = { ...topBoard, cards: [card("c_neg", null, -300, -180)] };
+  const negLayout = computeLayout(negBoard, snapshot);
+  assert.equal(negLayout.bounds.x, -300);
+  assert.equal(negLayout.bounds.y, -180);
+}
+
+// Custom session card dragging within a workspace (`board.agentPos`) & auto-arrange reset.
+{
+  const autoLayout = computeLayout(board, snapshot);
+  const autoReg = autoLayout.regions.find((x) => x.workspace.id === "new1")!;
+  assert.equal(autoReg.hasPinnedAgents, false);
+  const autoNodeA = autoReg.nodes.find((n) => n.agent.id === "a")!;
+
+  const customBoard: Board = {
+    ...board,
+    agentPos: {
+      a: { x: 420, y: 180 },
+      b: { x: 60, y: 20 },
+    },
+    cards: [card("ws_card", "new1", 0, 0)],
+  };
+  const customLayout = computeLayout(customBoard, snapshot);
+  const customReg = customLayout.regions.find((x) => x.workspace.id === "new1")!;
+  assert.equal(customReg.hasPinnedAgents, true);
+
+  const nodeA = customReg.nodes.find((n) => n.agent.id === "a")!;
+  const nodeB = customReg.nodes.find((n) => n.agent.id === "b")!;
+  assert.equal(nodeA.pinned, true);
+  assert.equal(nodeA.rect.x, customReg.rect.x + G.regionPad + 420);
+  assert.equal(nodeA.rect.y, customReg.rect.y + G.regionHeader + G.regionPad + 180);
+  assert.deepEqual(nodeB.parentRect, nodeA.rect, "child parentRect tracks manually dragged parent session");
+
+  // Card lane shifts cleanly right of the moved session card and workspace grows to enclose both.
+  assert.ok(customReg.lane.x >= nodeA.rect.x + nodeA.rect.w + G.treeGap);
+  assert.ok(customReg.rect.x + customReg.rect.w >= nodeA.rect.x + nodeA.rect.w + G.regionPad);
+  assert.ok(customReg.rect.y + customReg.rect.h >= nodeA.rect.y + nodeA.rect.h + G.regionPad + G.regionFooter);
+
+  // Clearing `agentPos` restores automatic tree layout cleanly.
+  const resetLayout = computeLayout({ ...customBoard, agentPos: {} }, snapshot);
+  const resetReg = resetLayout.regions.find((x) => x.workspace.id === "new1")!;
+  assert.equal(resetReg.hasPinnedAgents, false);
+  const resetNodeA = resetReg.nodes.find((n) => n.agent.id === "a")!;
+  assert.deepEqual(resetNodeA.rect, autoNodeA.rect);
+
+  // Dragging a Main session moves its entire Sub subtree together, preserving relative indent & spacing.
+  const subtree = agentSubtreeIds(autoReg.nodes, "a");
+  assert.deepEqual([...subtree].sort(), ["a", "b", "bb"]);
+  assert.equal(subtree.has("c"), false, "sibling Main is not included in subtree");
+
+  const movedTree = computeSubtreeMovePositions(autoReg, "a", { x: 200, y: 120 });
+  assert.deepEqual(Object.keys(movedTree).sort(), ["a", "b", "bb"]);
+  const autoB = autoReg.nodes.find((n) => n.agent.id === "b")!;
+  const autoBB = autoReg.nodes.find((n) => n.agent.id === "bb")!;
+  assert.equal(movedTree.b.x - movedTree.a.x, autoB.rect.x - autoNodeA.rect.x);
+  assert.equal(movedTree.b.y - movedTree.a.y, autoB.rect.y - autoNodeA.rect.y);
+  assert.equal(movedTree.bb.x - movedTree.b.x, autoBB.rect.x - autoB.rect.x);
+
+  // Clamping a subtree drag against the left/top boundary preserves relative indent instead of squashing nodes.
+  const clampedTree = computeSubtreeMovePositions(autoReg, "a", { x: -500, y: -500 });
+  assert.equal(clampedTree.a.x, 0);
+  assert.equal(clampedTree.a.y, 0);
+  assert.equal(clampedTree.b.x, G.indent, "Sub keeps exact indent relative to Main");
+  assert.equal(clampedTree.bb.x, G.indent * 2, "Nested Sub keeps exact indent");
+
+  // Dragging a leaf Sub moves only that Sub card.
+  const movedLeaf = computeSubtreeMovePositions(autoReg, "bb", { x: 40, y: 30 });
+  assert.deepEqual(Object.keys(movedLeaf), ["bb"]);
+}
+
 console.log("layout tests passed");

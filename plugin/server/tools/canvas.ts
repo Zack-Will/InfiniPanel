@@ -75,6 +75,7 @@ function cardRow(c: Card) {
     text: c.text,
     url: c.url,
     filePath: c.filePath ?? null,
+    ...(c.imageId ? { imageId: c.imageId, imageWidth: c.imageWidth ?? null, imageHeight: c.imageHeight ?? null } : {}),
     color: c.color ?? "default",
     done: c.done,
     workspaceId: c.workspaceId,
@@ -207,7 +208,7 @@ function findCard(board: Board, id: string): Card {
   return card;
 }
 
-const KIND_LABEL: Record<Card["kind"], string> = { note: "便签", link: "链接", todo: "待办", file: "文件" };
+const KIND_LABEL: Record<Card["kind"], string> = { note: "便签", link: "链接", todo: "待办", file: "文件", image: "图片" };
 
 export function canvasTools(session: ToolSession): CanvasTool[] {
   const read = canvasTool(session, {
@@ -230,10 +231,10 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     description:
       "在画布上新建一张卡片：note 便签、link 链接（需要 url）、todo 待办、file 文件（建议提供 filePath）。给 workspaceId 时卡片会自动排在该工作区框内 agent 树右侧的独立卡片栏中（x/y 是卡片栏内相对坐标，(0, 0) 绝不会遮挡 agent 卡片）；不给 workspaceId 则是自由卡片（x/y 是画布世界坐标）。不给 x/y 时自动放到不重叠的位置。agentId 可关联到某个 agent。",
     input: z.object({
-      kind: CardKindSchema.describe("note | link | todo | file"),
+      kind: CardKindSchema.describe("note | link | todo | file | image"),
       title: z.string().max(120).optional().describe("可选标题"),
       text: z.string().min(1).max(4000).describe("卡片内容"),
-      url: z.string().url().optional().describe("link 卡片的地址"),
+      url: z.string().url().optional().describe("link / image 卡片的地址"),
       filePath: z.string().max(500).optional().describe("file 卡片的文件路径"),
       color: CardColorSchema.optional().describe("卡片配色：default | amber | blue | green | rose | purple"),
       workspaceId: z.string().optional().describe("放进哪个工作区框"),
@@ -243,6 +244,7 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     }),
     run: async (input, env) => {
       if (input.kind === "link" && !input.url) throw new ToolError("link 卡片需要 url");
+      if (input.kind === "image" && !input.url) throw new ToolError("image 卡片需要图片 url");
       if ((input.x === undefined) !== (input.y === undefined)) throw new ToolError("x 和 y 要么都给，要么都不给");
       const scope = await loadScope(env.paseo, session.projectId);
       if (input.workspaceId) requireCanvasWorkspace(scope, input.workspaceId);

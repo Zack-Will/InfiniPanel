@@ -128,6 +128,7 @@ export const CARD_KIND_META: Record<CardKind, { label: string; icon: string; pla
   todo: { label: "待办", icon: "CheckSquare", placeholder: "要跟进的事项…" },
   link: { label: "链接", icon: "Link2", placeholder: "链接标题或说明…" },
   file: { label: "文件", icon: "FileText", placeholder: "文件说明或关注点…" },
+  image: { label: "图片", icon: "Image", placeholder: "图片备注或说明（可选）…" },
 };
 
 export function chromeSurface(theme: PluginTheme): { bg: string; border: string } {

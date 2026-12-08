@@ -10,7 +10,7 @@ import { chromeSurface, withAlpha } from "./theme-tokens";
 import type { CanvasToolMode, ViewState, ZoomLevel } from "./viewport";
 import { webCursor, webGlass, webShadow } from "./web";
 
-export type DockItemKind = "workspace" | "note" | "todo" | "link" | "file" | "section";
+export type DockItemKind = "workspace" | "note" | "todo" | "image" | "link" | "file" | "section";
 
 type DockItem = { kind: DockItemKind; icon: string; label: string };
 
@@ -19,6 +19,7 @@ function dockItems(L: <T>(en: T, zh: T) => T): readonly DockItem[] {
     { kind: "workspace", icon: "FolderPlus", label: L("Workspace", "工作区") },
     { kind: "note", icon: "StickyNote", label: L("Note", "便签") },
     { kind: "todo", icon: "CheckSquare", label: L("Todo", "待办") },
+    { kind: "image", icon: "Image", label: L("Image", "图片") },
     { kind: "link", icon: "Link2", label: L("Link", "链接") },
     { kind: "file", icon: "FileText", label: L("File", "文件") },
     { kind: "section", icon: "Layers", label: L("Section", "分区") },
@@ -983,8 +984,17 @@ export function QuickSearchModal({
         out.push({
           id: `c:${cl.card.id}`,
           kind: cl.card.kind,
-          icon: cl.card.kind === "todo" ? "CheckSquare" : cl.card.kind === "link" ? "Link2" : cl.card.kind === "file" ? "FileText" : "StickyNote",
-          title: cl.card.title || cl.card.text || cl.card.filePath || cl.card.url || L("Card", "卡片"),
+          icon:
+            cl.card.kind === "todo"
+              ? "CheckSquare"
+              : cl.card.kind === "image"
+                ? "Image"
+                : cl.card.kind === "link"
+                  ? "Link2"
+                  : cl.card.kind === "file"
+                    ? "FileText"
+                    : "StickyNote",
+          title: cl.card.title || cl.card.text || cl.card.filePath || cl.card.url || (cl.card.kind === "image" ? L("Image", "图片") : L("Card", "卡片")),
           subtitle: cl.card.workspaceId ? L(`In "${wsName ?? "Workspace"}"`, `归属「${wsName ?? "工作区"}」`) : L("Free card", "自由卡片"),
           run: () => onFocusRect(cl.rect, cl.card.id),
         });

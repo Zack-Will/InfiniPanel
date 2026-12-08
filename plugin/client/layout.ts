@@ -1,3 +1,4 @@
+import { computeImageCardSize } from "../shared/images";
 import type { AgentView, Board, Card, CardKind, Connector, ConnectorEndpoint, Point, Section, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
 
 // ---------- Geometry ----------
@@ -35,6 +36,7 @@ export const CARD_SIZE: Record<CardKind, { w: number; h: number }> = {
   link: { w: 248, h: 86 },
   todo: { w: 248, h: 78 },
   file: { w: 248, h: 80 },
+  image: { w: 280, h: 220 },
 };
 
 export const BUCKETS: readonly WorkspaceStatus[] = ["needs_input", "failed", "running", "attention", "done"];
@@ -61,6 +63,8 @@ export interface TreeNode {
   parentRect: Rect | null;
   parentTitle: string | null;
   children: AgentView[];
+  /** True when the user manually dragged this session card to a custom position within its workspace. */
+  pinned?: boolean;
 }
 
 export interface RegionLayout {
@@ -70,6 +74,8 @@ export interface RegionLayout {
   nodes: TreeNode[];
   collapsed: boolean;
   pinned: boolean;
+  /** True when at least one session card in this workspace has a custom manually dragged position. */
+  hasPinnedAgents: boolean;
   agentCount: number;
   hiddenArchived: number;
   /** Total archived sessions in this workspace (independent of current visibility). */
@@ -269,11 +275,14 @@ function flow(items: { w: number; h: number }[], startX: number, startY: number,
 
 function cardDimensions(card: Card): { w: number; h: number } {
   if (card.size && card.size.w >= 140 && card.size.h >= 48) return card.size;
+  if (card.kind === "image" && card.imageWidth && card.imageHeight) {
+    return computeImageCardSize(card.imageWidth, card.imageHeight, { hasCaption: Boolean(card.text.trim()) });
+  }
   return CARD_SIZE[card.kind] ?? CARD_SIZE.note;
 }
 
-/** Region body relative to its top-left: agent trees flowed, then anchored cards at their stored positions. */
-function layoutRegionBody(agents: AgentView[], cards: Card[]) {
+/** Region body relative to its top-left: agent trees flowed (honoring optional custom agentPos), then anchored cards. */
+function layoutRegionBody(agents: AgentView[], cards: Card[], agentPos?: Readonly<Record<string, Point>>) {
   const { roots, children } = buildTrees(agents);
   const latest = (root: AgentView): string => {
     let best = root.updatedAt;
@@ -293,14 +302,38 @@ function layoutRegionBody(agents: AgentView[], cards: Card[]) {
   trees.forEach((tree, i) => {
     const p = placed.points[i];
     for (const n of tree.nodes) {
-      nodes.push({ ...n, rect: shift(n.rect, p.x, p.y), parentRect: n.parentRect ? shift(n.parentRect, p.x, p.y) : null });
+      const custom = agentPos?.[n.agent.id];
+      const baseRect = shift(n.rect, p.x, p.y);
+      const rect = custom
+        ? {
+            x: G.regionPad + Math.max(0, Math.round(custom.x)),
+            y: top + Math.max(0, Math.round(custom.y)),
+            w: baseRect.w,
+            h: baseRect.h,
+          }
+        : baseRect;
+      nodes.push({
+        ...n,
+        rect,
+        parentRect: n.parentRect ? shift(n.parentRect, p.x, p.y) : null,
+        pinned: Boolean(custom),
+      });
     }
   });
-  const treesRight = trees.reduce((m, t, i) => Math.max(m, placed.points[i].x + t.w), 0);
+  // Sync parentRect after applying custom positions so parent-child connector wires follow moved sessions.
+  const rectByAgent = new Map(nodes.map((n) => [n.agent.id, n.rect]));
+  for (const n of nodes) {
+    if (n.agent.parentId && rectByAgent.has(n.agent.parentId)) {
+      n.parentRect = rectByAgent.get(n.agent.parentId)!;
+    }
+  }
+  const hasPinnedAgents = nodes.some((n) => Boolean(n.pinned));
+  const treesRight = nodes.reduce((m, n) => Math.max(m, n.rect.x + n.rect.w), 0);
+  const treesBottom = nodes.reduce((m, n) => Math.max(m, n.rect.y + n.rect.h), top);
   // Cards attached to the workspace sit in a lane right of the trees, so they never cover an agent.
-  const lane = { x: roots.length ? treesRight + G.treeGap : G.regionPad, y: top };
+  const lane = { x: nodes.length ? treesRight + G.treeGap : G.regionPad, y: top };
   let right = treesRight;
-  let bottom = roots.length ? placed.bottom : top + G.regionEmptyH;
+  let bottom = nodes.length ? treesBottom : top + G.regionEmptyH;
   const rawCards = cards.map((card) => {
     const size = cardDimensions(card);
     const rect = { x: lane.x + Math.max(0, card.pos.x), y: lane.y + Math.max(0, card.pos.y), w: size.w, h: size.h };
@@ -319,6 +352,7 @@ function layoutRegionBody(agents: AgentView[], cards: Card[]) {
     nodes,
     cardRects,
     lane,
+    hasPinnedAgents,
     w: Math.max(G.regionMinW, right + G.regionPad),
     h: regionH,
   };
@@ -373,8 +407,8 @@ export function computeLayout(
       tones[t] = (tones[t] ?? 0) + 1;
     }
     const body = collapsed
-      ? { nodes: [] as TreeNode[], cardRects: [] as CardLayout[], lane: { x: 0, y: 0 }, w: G.capsuleW, h: G.capsuleH }
-      : layoutRegionBody(agents, regionCards);
+      ? { nodes: [] as TreeNode[], cardRects: [] as CardLayout[], lane: { x: 0, y: 0 }, hasPinnedAgents: false, w: G.capsuleW, h: G.capsuleH }
+      : layoutRegionBody(agents, regionCards, board.agentPos);
     const region: RegionLayout = {
       key: `ws:${workspace.id}`,
       workspace,
@@ -382,6 +416,7 @@ export function computeLayout(
       nodes: body.nodes,
       collapsed,
       pinned: Boolean(state?.pos),
+      hasPinnedAgents: body.hasPinnedAgents,
       agentCount: agents.length,
       hiddenArchived: all.length - agents.length,
       archivedCount,
@@ -665,6 +700,121 @@ export function regionAt(layout: CanvasLayout, p: Point): RegionLayout | null {
     if (!r.collapsed && !r.workspace.archived && contains(r.rect, p)) return r;
   }
   return null;
+}
+
+const WORLD_COORD_LIMIT = 19000;
+
+/** Clamp a free canvas world point across all four quadrants (supports negative coords above/left of origin). */
+export function clampWorldPoint(p: Point): Point {
+  return {
+    x: Math.max(-WORLD_COORD_LIMIT, Math.min(WORLD_COORD_LIMIT, Math.round(p.x))),
+    y: Math.max(-WORLD_COORD_LIMIT, Math.min(WORLD_COORD_LIMIT, Math.round(p.y))),
+  };
+}
+
+/** Clamp a workspace-lane-relative card position so it stays inside the region's card lane. */
+export function clampLanePoint(p: Point): Point {
+  return {
+    x: Math.max(0, Math.min(WORLD_COORD_LIMIT, Math.round(p.x))),
+    y: Math.max(0, Math.min(WORLD_COORD_LIMIT, Math.round(p.y))),
+  };
+}
+
+/**
+ * Resolves where a dropped or newly placed card lands:
+ * attaches to the open workspace region containing the card's center,
+ * or detaches cleanly onto the free canvas at the exact world position.
+ */
+export function resolveCardPlacement(
+  layout: CanvasLayout,
+  world: Point,
+  kind: CardKind,
+  actualSize?: { w: number; h: number } | null,
+): Pick<Card, "workspaceId" | "pos"> {
+  const size = actualSize && actualSize.w > 0 && actualSize.h > 0 ? actualSize : (CARD_SIZE[kind] ?? CARD_SIZE.note);
+  const center: Point = { x: world.x + size.w / 2, y: world.y + size.h / 2 };
+  const region = regionAt(layout, center);
+  if (region) {
+    return {
+      workspaceId: region.workspace.id,
+      pos: clampLanePoint({ x: world.x - region.lane.x, y: world.y - region.lane.y }),
+    };
+  }
+  return { workspaceId: null, pos: clampWorldPoint(world) };
+}
+
+/** Computes a clean free-canvas position outside a card's current workspace when explicitly detached. */
+export function detachedCardWorldPos(layout: CanvasLayout, placed: CardLayout): Point {
+  if (placed.card.workspaceId) {
+    const region = layout.regions.find((r) => r.workspace.id === placed.card.workspaceId);
+    if (region) {
+      return clampWorldPoint({ x: region.rect.x + region.rect.w + 28, y: placed.rect.y });
+    }
+  }
+  return clampWorldPoint({ x: placed.rect.x + 28, y: placed.rect.y });
+}
+
+/** Collects a session node and all of its descendant Sub session IDs within the same workspace region. */
+export function agentSubtreeIds(nodes: readonly TreeNode[], rootAgentId: string): Set<string> {
+  const byParent = new Map<string, string[]>();
+  const present = new Set<string>();
+  for (const n of nodes) {
+    present.add(n.agent.id);
+    if (n.agent.parentId) {
+      const list = byParent.get(n.agent.parentId) ?? [];
+      list.push(n.agent.id);
+      byParent.set(n.agent.parentId, list);
+    }
+  }
+  const result = new Set<string>();
+  if (!present.has(rootAgentId)) return result;
+  const queue = [rootAgentId];
+  result.add(rootAgentId);
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    for (const childId of byParent.get(id) ?? []) {
+      if (!result.has(childId) && present.has(childId)) {
+        result.add(childId);
+        queue.push(childId);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Computes new workspace-body-relative `agentPos` entries when dragging a session card by `delta`.
+ * Moves the dragged session together with all of its descendant Sub sessions while preserving
+ * their exact relative spacing even when clamped against the top/left edges of the workspace.
+ */
+export function computeSubtreeMovePositions(
+  region: RegionLayout,
+  rootAgentId: string,
+  delta: Point,
+): Record<string, Point> {
+  const ids = agentSubtreeIds(region.nodes, rootAgentId);
+  if (ids.size === 0) return {};
+
+  const bodyLeft = region.rect.x + G.regionPad;
+  const bodyTop = region.rect.y + G.regionHeader + G.regionPad;
+  const members = region.nodes
+    .filter((n) => ids.has(n.agent.id))
+    .map((n) => ({
+      id: n.agent.id,
+      relX: n.rect.x - bodyLeft,
+      relY: n.rect.y - bodyTop,
+    }));
+
+  const minRelX = Math.min(...members.map((m) => m.relX));
+  const minRelY = Math.min(...members.map((m) => m.relY));
+  const dx = Math.max(-minRelX, delta.x);
+  const dy = Math.max(-minRelY, delta.y);
+
+  const out: Record<string, Point> = {};
+  for (const m of members) {
+    out[m.id] = clampLanePoint({ x: m.relX + dx, y: m.relY + dy });
+  }
+  return out;
 }
 
 /** A free spot for a new free card: below the last free card, or below the control zone. */

@@ -1,13 +1,14 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View } from "react-native";
 import type { SidecarStatus } from "../shared/contracts";
 import type { AgentView, Board, Card, Snapshot, WorkspaceStatus } from "../shared/model";
 import type { MasterStatus } from "../shared/orchestration";
 import { Dot } from "./agent-card";
 import { ago, attentionText, modelLabel } from "./format";
 import { bucketLabel, cardKindMeta, useLang } from "./i18n";
+import { useCardImageUri } from "./image-cache";
 import { agentTone, buildTrees, workspaceTone, type CanvasLayout, type Rect, type RegionLayout } from "./layout";
 import { ModelIcon } from "./model-icon";
 import { NoteMarkdown } from "./note-markdown";
@@ -367,7 +368,7 @@ export function OutlineView({
               {wsCards.length ? (
                 <View style={{ padding: 10, paddingTop: 4, gap: 6 }}>
                   {wsCards.map((card) => (
-                    <OutlineCardRow key={card.id} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
+                    <OutlineCardRow key={card.id} projectId={board.projectId} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
                   ))}
                 </View>
               ) : null}
@@ -387,19 +388,86 @@ export function OutlineView({
           </Pressable>
         </View>
         {freeCards.map((card) => (
-          <OutlineCardRow key={card.id} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
+          <OutlineCardRow key={card.id} projectId={board.projectId} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
         ))}
       </View>
     </ScrollView>
   );
 }
 
+function OutlineImageRow({
+  projectId,
+  card,
+  theme,
+  onEditCard,
+}: {
+  projectId: string;
+  card: Card;
+  theme: PluginTheme;
+  onEditCard(id: string): void;
+}) {
+  const c = theme.colors;
+  const { isZh, L } = useLang();
+  const sw = cardSwatch(theme, card.color, card.kind);
+  const meta = cardKindMeta(card.kind, isZh);
+  const { uri } = useCardImageUri(projectId, card.imageId, card.url);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => onEditCard(card.id)}
+      style={[
+        {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 10,
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          borderRadius: 10,
+          borderWidth: 1,
+          borderColor: sw.border,
+          backgroundColor: sw.bg,
+        },
+        webCursor("pointer"),
+      ]}
+    >
+      <View
+        style={{
+          width: 44,
+          height: 34,
+          borderRadius: 6,
+          overflow: "hidden",
+          backgroundColor: c.surface0,
+          borderWidth: 1,
+          borderColor: c.border,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {uri ? <Image source={{ uri }} resizeMode="cover" style={{ width: "100%", height: "100%" }} /> : <Icon name="Image" size={14} color={c.foregroundMuted} />}
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500" }}>
+          {card.title || card.text || L("Image", "图片")}
+        </Text>
+        {card.imageWidth && card.imageHeight ? (
+          <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
+            {card.imageWidth}×{card.imageHeight}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
+    </Pressable>
+  );
+}
+
 function OutlineCardRow({
+  projectId,
   card,
   theme,
   onToggleTodo,
   onEditCard,
 }: {
+  projectId?: string;
   card: Card;
   theme: PluginTheme;
   onToggleTodo(id: string): void;
@@ -409,6 +477,10 @@ function OutlineCardRow({
   const { isZh, L } = useLang();
   const sw = cardSwatch(theme, card.color, card.kind);
   const meta = cardKindMeta(card.kind, isZh) ?? cardKindMeta("note", isZh);
+
+  if (card.kind === "image") {
+    return <OutlineImageRow projectId={projectId ?? ""} card={card} theme={theme} onEditCard={onEditCard} />;
+  }
 
   if (card.kind === "note") {
     return (
@@ -513,6 +585,7 @@ function OutlineCardRow({
 // ---------- Compact Mobile Focus Mode (wireframes v0.4 §02b) ----------
 
 export function CompactFocusView({
+  projectId,
   theme,
   region,
   cards,
@@ -524,6 +597,7 @@ export function CompactFocusView({
   onAddTodo,
   onDispatch,
 }: {
+  projectId?: string;
   theme: PluginTheme;
   region: RegionLayout;
   cards: Card[];
@@ -634,7 +708,7 @@ export function CompactFocusView({
           </View>
           {cards.length ? (
             cards.map((card) => (
-              <OutlineCardRow key={card.id} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
+              <OutlineCardRow key={card.id} projectId={projectId} card={card} theme={theme} onToggleTodo={onToggleTodo} onEditCard={onEditCard} />
             ))
           ) : (
             <Text style={{ color: c.foregroundMuted, fontSize: 12.5 }}>{L("No cards yet.", "还没有卡片。")}</Text>

@@ -21,12 +21,23 @@ export function CardResizeHandle({
   theme,
   width,
   height,
+  aspectRatio,
+  chromeWidth = 0,
+  chromeHeight = 0,
+  maxWidth = CARD_MAX_W,
+  maxHeight = CARD_MAX_H,
   onPreview,
   onCommit,
 }: {
   theme: PluginTheme;
   width: number;
   height: number;
+  /** Optional natural aspect ratio (imgW / imgH) to preserve while resizing image cards. */
+  aspectRatio?: number | null;
+  chromeWidth?: number;
+  chromeHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
   onPreview(size: { w: number; h: number } | null): void;
   onCommit(size: { w: number; h: number }): void;
 }) {
@@ -38,15 +49,33 @@ export function CardResizeHandle({
   viewportRef.current = viewport;
   const sizeRef = useRef({ w: width, h: height });
   sizeRef.current = { w: width, h: height };
+  const limitsRef = useRef({ aspectRatio, chromeWidth, chromeHeight, maxWidth, maxHeight });
+  limitsRef.current = { aspectRatio, chromeWidth, chromeHeight, maxWidth, maxHeight };
   const start = useRef({ w: width, h: height });
   const latest = useRef({ w: width, h: height });
   const callbacks = useRef({ onPreview, onCommit });
   callbacks.current = { onPreview, onCommit };
 
-  const clampSize = (w: number, h: number) => ({
-    w: Math.max(CARD_MIN_W, Math.min(CARD_MAX_W, Math.round(w))),
-    h: Math.max(CARD_MIN_H, Math.min(CARD_MAX_H, Math.round(h))),
-  });
+  const clampSize = (w: number, h: number) => {
+    const lim = limitsRef.current;
+    if (lim.aspectRatio && lim.aspectRatio > 0) {
+      let nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round(w)));
+      let imgH = (nextW - lim.chromeWidth) / lim.aspectRatio;
+      let nextH = Math.round(imgH + lim.chromeHeight);
+      if (nextH > lim.maxHeight) {
+        nextH = lim.maxHeight;
+        nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
+      } else if (nextH < CARD_MIN_H) {
+        nextH = CARD_MIN_H;
+        nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
+      }
+      return { w: nextW, h: nextH };
+    }
+    return {
+      w: Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round(w))),
+      h: Math.max(CARD_MIN_H, Math.min(lim.maxHeight, Math.round(h))),
+    };
+  };
 
   // Claim responder on all platforms so parent Viewport never pans/selects when grabbing the corner.
   // On web, real DOM pointer events via attachWebDragHandle drive the drag; on mobile, PanResponder drives it.

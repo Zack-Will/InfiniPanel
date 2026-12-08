@@ -1,3 +1,4 @@
+import { Icon } from "@getpaseo/plugin/client/ui";
 import {
   createContext,
   forwardRef,
@@ -14,22 +15,27 @@ import {
   Animated,
   PanResponder,
   Platform,
+  Text,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
   type PanResponderGestureState,
 } from "react-native";
 import type { Point } from "../shared/model";
+import { useLang } from "./i18n";
 import type { Rect } from "./layout";
 import { withAlpha } from "./theme-tokens";
-import { attachWheelListener, dotGridStyle, webCursor } from "./web";
+import { attachWebImageDrop, attachWheelListener, dotGridStyle, webCursor, webGlass, webShadow } from "./web";
 
 export type ZoomLevel = "far" | "mid" | "near";
 export type CanvasToolMode = "pan" | "select";
 
 export const MIN_SCALE = 0.18;
-/** World size in canvas units. Positions are kept non-negative so Android hit-testing reaches every element. */
+/** World size in canvas units, centered at WORLD_ORIGIN so all 4 quadrants (including negative coords) work seamlessly. */
 export const WORLD = 40000;
+export const WORLD_ORIGIN = WORLD / 2;
+export const WORLD_MIN = -WORLD_ORIGIN + 1000;
+export const WORLD_MAX = WORLD_ORIGIN - 1000;
 export const MAX_SCALE = 2.2;
 const FAR_BELOW = 0.45;
 const NEAR_ABOVE = 1.25;
@@ -101,6 +107,10 @@ interface Props {
   onBackgroundTap?(): void;
   /** Called when a marquee drag finishes in select mode (or Shift+drag on web). */
   onMarqueeSelect?(worldRect: Rect): void;
+  /** Enables external desktop/browser image drag-and-drop onto the canvas on web. */
+  imageDropEnabled?: boolean;
+  /** Called when image files are dropped onto the canvas, with exact canvas world coordinates. */
+  onImageDrop?(files: readonly unknown[], worldPoint: Point): void;
 }
 
 function clampScale(s: number) {
@@ -124,13 +134,17 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     onViewChange,
     onBackgroundTap,
     onMarqueeSelect,
+    imageDropEnabled = false,
+    onImageDrop,
   },
   handle,
 ) {
-  const tx = useRef(new Animated.Value(40)).current;
-  const ty = useRef(new Animated.Value(88)).current;
-  const sc = useRef(new Animated.Value(0.85)).current;
-  const view = useRef<ViewState>({ x: 40, y: 88, scale: 0.85 });
+  const { L } = useLang();
+  const initialView: ViewState = { x: 40, y: 88, scale: 0.85 };
+  const tx = useRef(new Animated.Value(initialView.x - WORLD_ORIGIN * initialView.scale)).current;
+  const ty = useRef(new Animated.Value(initialView.y - WORLD_ORIGIN * initialView.scale)).current;
+  const sc = useRef(new Animated.Value(initialView.scale)).current;
+  const view = useRef<ViewState>(initialView);
   const [gridView, setGridView] = useState<ViewState>(view.current);
   const gridFrame = useRef<ReturnType<typeof setTimeout> | null>(null);
   const size = useRef({ w: 1, h: 1 });
@@ -142,6 +156,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const pendingFit = useRef<Rect | null>(null);
   const [panning, setPanning] = useState(false);
   const [marquee, setMarquee] = useState<Rect | null>(null);
+  const [dropOverlay, setDropOverlay] = useState<{ x: number; y: number } | null>(null);
 
   const toolModeRef = useRef<CanvasToolMode>(toolMode);
   toolModeRef.current = toolMode;
@@ -149,6 +164,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   onBackgroundTapRef.current = onBackgroundTap;
   const onMarqueeRef = useRef(onMarqueeSelect);
   onMarqueeRef.current = onMarqueeSelect;
+  const onImageDropRef = useRef(onImageDrop);
+  onImageDropRef.current = onImageDrop;
 
   const regionOffsets = useRef(new Map<string, Animated.ValueXY>());
   const regionDragOffset = useCallback((workspaceId: string) => {
@@ -178,8 +195,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const apply = useCallback(
     (next: ViewState) => {
       view.current = next;
-      tx.setValue(next.x);
-      ty.setValue(next.y);
+      tx.setValue(next.x - WORLD_ORIGIN * next.scale);
+      ty.setValue(next.y - WORLD_ORIGIN * next.scale);
       sc.setValue(next.scale);
       scheduleGridUpdate();
       const nextLevel = zoomLevelOf(next.scale);
@@ -383,6 +400,24 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     });
   }, [api, zoomAt]);
 
+  // Web external image file drag-and-drop onto canvas (DOM logic isolated in client/web.ts).
+  useEffect(() => {
+    if (!imageDropEnabled) {
+      setDropOverlay(null);
+      return;
+    }
+    return attachWebImageDrop(container.current, {
+      onDragStateChange: (active, localX, localY) => {
+        setDropOverlay(active ? { x: localX, y: localY } : null);
+      },
+      onDropFiles: (files, localX, localY) => {
+        const v = view.current;
+        const world: Point = { x: (localX - v.x) / v.scale, y: (localY - v.y) / v.scale };
+        onImageDropRef.current?.(files, world);
+      },
+    });
+  }, [imageDropEnabled]);
+
   const onLayout = (e: LayoutChangeEvent) => {
     size.current = { w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height };
     container.current?.measureInWindow((x, y) => {
@@ -423,7 +458,19 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
             transform: [{ translateX: tx }, { translateY: ty }, { scale: sc }],
           }}
         >
-          {children}
+          <View
+            pointerEvents="box-none"
+            style={{
+              position: "absolute",
+              left: WORLD_ORIGIN,
+              top: WORLD_ORIGIN,
+              width: WORLD - WORLD_ORIGIN,
+              height: WORLD - WORLD_ORIGIN,
+              overflow: "visible",
+            }}
+          >
+            {children}
+          </View>
         </Animated.View>
 
         {/* Marquee selection overlay in viewport screen coordinates */}
@@ -444,6 +491,69 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
             }}
           />
         ) : null}
+
+        {/* External image drag-and-drop target overlay */}
+        {dropOverlay ? (
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              top: 14,
+              right: 14,
+              bottom: 14,
+              left: 14,
+              borderRadius: 18,
+              borderWidth: 2,
+              borderStyle: "dashed",
+              borderColor: accentColor,
+              backgroundColor: withAlpha(accentColor, 0.08),
+              alignItems: "center",
+              justifyContent: "flex-start",
+              paddingTop: 74,
+              zIndex: 95,
+            }}
+          >
+            <View
+              style={[
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 16,
+                  paddingVertical: 10,
+                  borderRadius: 999,
+                  borderWidth: 1.5,
+                  borderColor: accentColor,
+                  backgroundColor: withAlpha(background, 0.92),
+                },
+                webGlass(12),
+                webShadow("lg"),
+              ]}
+            >
+              <Icon name="ImagePlus" size={16} color={accentColor} />
+              <Text style={{ color: accentColor, fontSize: 13.5, fontWeight: "600" }}>
+                {L("Drop images to place on canvas", "松开鼠标，将图片放置到画布中")}
+              </Text>
+            </View>
+            <View
+              style={{
+                position: "absolute",
+                left: Math.max(12, dropOverlay.x - 14 - 16),
+                top: Math.max(12, dropOverlay.y - 14 - 16),
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                borderWidth: 2,
+                borderColor: accentColor,
+                backgroundColor: withAlpha(accentColor, 0.16),
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accentColor }} />
+            </View>
+          </View>
+        ) : null}
       </View>
     </ViewportContext.Provider>
   );
@@ -457,6 +567,7 @@ export function useDraggable(options: {
   enabled: boolean;
   onTap?(): void;
   onDrop(delta: Point): void;
+  onDragMove?(delta: Point): void;
   onDragChange?(dragging: boolean): void;
   sharedOffset?: Animated.ValueXY | null;
 }) {
@@ -519,7 +630,9 @@ export function useDraggable(options: {
         }
         if (s.mode === "drag") {
           const scale = viewport?.scale() ?? 1;
-          offset.setValue({ x: g.dx / scale, y: g.dy / scale });
+          const worldDelta = { x: g.dx / scale, y: g.dy / scale };
+          offset.setValue(worldDelta);
+          opts.current.onDragMove?.(worldDelta);
         } else if (s.mode === "pan") {
           viewport?.panBy(g.dx - s.lastDx, g.dy - s.lastDy);
         }
