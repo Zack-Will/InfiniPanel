@@ -28,8 +28,10 @@ import {
   type SidecarTrigger,
   type UiLanguage,
   type UnmanagedAgentPolicy,
+  type WheelMode,
 } from "../shared/orchestration";
 import { setUiLanguageLocal, useLang } from "./i18n";
+import { setWheelModeLocal } from "./preferences";
 import { withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
 
@@ -152,6 +154,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
   useEffect(() => {
     if (!readyValues) return;
     setUiLanguageLocal(readyValues.language);
+    setWheelModeLocal(readyValues.wheelMode);
     setPromptDraft(readyValues.sidecar.promptTemplate);
     setModelDraft(readyValues.sidecar.model);
     setWebhookDraft(readyValues.sidecar.outputs.webhookUrl);
@@ -192,7 +195,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
       style={{ flex: 1, backgroundColor: c.surface0 }}
       contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 18, maxWidth: 820 }}
     >
-      <SettingsSection title={L("Display Language", "界面语言")}>
+      <SettingsSection title={L("Display & Interaction", "界面与交互")}>
         <SettingsCard>
           <SettingsSelect<UiLanguage>
             label={L("InfiniPanel Language", "InfiniPanel 语言")}
@@ -212,6 +215,27 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
                   : language === "en"
                     ? "Language switched to English"
                     : L("Following Paseo language", "已恢复跟随 Paseo 语言"),
+              );
+            }}
+          />
+          <SettingsSelect<WheelMode>
+            label={L("Mouse Wheel Behavior", "画布滚轮行为")}
+            hint={L(
+              "Choose whether scrolling the mouse wheel pans or zooms the canvas (trackpad pinch always zooms)",
+              "选择鼠标滚轮默认用于滚动平移还是缩放画布（触控板双指捏合始终缩放）",
+            )}
+            value={values.wheelMode}
+            options={[
+              { label: L("Scroll / Pan canvas (Ctrl/Cmd + wheel zooms)", "滚动平移画布（Ctrl/Cmd + 滚轮缩放）"), value: "pan" },
+              { label: L("Zoom canvas (Shift + wheel or drag pans)", "缩放画布（Shift + 滚轮或拖拽平移）"), value: "zoom" },
+            ]}
+            onValueChange={(wheelMode) => {
+              setWheelModeLocal(wheelMode);
+              void commit(
+                { ...values, wheelMode },
+                wheelMode === "zoom"
+                  ? L("Mouse wheel switched to Zoom mode", "滚轮模式已切换为：缩放画布")
+                  : L("Mouse wheel switched to Scroll / Pan mode", "滚轮模式已切换为：滚动平移"),
               );
             }}
           />
@@ -730,6 +754,57 @@ export function ProjectSettingsModal({
                       onPress={() => {
                         setUiLanguageLocal(opt.value);
                         void updateOverride((base) => ({ ...base, language: opt.value }));
+                      }}
+                      style={[
+                        {
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: 6,
+                          backgroundColor: active ? c.accent : "transparent",
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Text style={{ color: active ? c.accentForeground : c.foregroundMuted, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name={state.values.wheelMode === "zoom" ? "ZoomIn" : "Move"} size={14} color={c.accent} />
+                <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>{L("Mouse Wheel", "画布滚轮")}</Text>
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: c.surface0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    { value: "pan", label: L("Scroll", "滚动") },
+                    { value: "zoom", label: L("Zoom", "缩放") },
+                  ] as const
+                ).map((opt) => {
+                  const active = state.values.wheelMode === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setWheelModeLocal(opt.value);
+                        void updateOverride((base) => ({ ...base, wheelMode: opt.value }));
                       }}
                       style={[
                         {

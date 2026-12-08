@@ -1,5 +1,8 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
+import { WHEEL_MODES, type WheelMode } from "./wheel";
+
+export { WHEEL_MODES, type WheelMode };
 
 /** Agent labels used by InfiniPanel. Role labels are the source of truth for who is Master/Sidecar. */
 export const LABELS = {
@@ -171,10 +174,14 @@ export const UI_LANGUAGES = ["auto", "zh-CN", "en"] as const;
 export const UiLanguageSchema = z.enum(UI_LANGUAGES);
 export type UiLanguage = z.infer<typeof UiLanguageSchema>;
 
+export const WheelModeSchema = z.enum(WHEEL_MODES);
+
 export const ORCHESTRATION_SETTINGS_ID = "orchestration";
 export const OrchestrationSettingsSchema = z.object({
   /** Plugin UI language override: follow Paseo host locale ("auto"), Simplified Chinese ("zh-CN"), or English ("en"). */
   language: UiLanguageSchema.default("auto"),
+  /** Canvas mouse-wheel behavior: scroll/pan ("pan") or zoom ("zoom"). Trackpad pinch always zooms. */
+  wheelMode: WheelModeSchema.default("pan"),
   /** Global default permission level for Master agents. */
   masterLevel: z.enum(LEVELS).default(DEFAULT_MASTER_LEVEL),
   /** Per-project override, keyed by project id (`prj_…`). Kept for v1 compatibility. */

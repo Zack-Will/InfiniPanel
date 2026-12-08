@@ -2,7 +2,7 @@
 
 InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an infinite Freeform-style canvas alongside an outline view — bringing workspaces, Main/Sub agent trees, Markdown sticky notes, aggregated todos, embedded agent chat, Master orchestration, and Sidecar patrols onto one live board.
 
-> **Version:** `v0.4.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文 (instant in-plugin toggle)
+> **Version:** `v0.4.1` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文 (instant in-plugin toggle)
 
 ![InfiniPanel Canvas](plugin/assets/screenshot-canvas-en.png)
 
@@ -18,7 +18,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 - **Freeform editing & snap highlights**: Floating creation dock (click or drag onto canvas), 4-quadrant negative/positive canvas placement, live dashed workspace border snap & detach cues when dragging cards across region boundaries, marquee multi-select (`Shift` + drag or Select tool) with batch align / stack / recolor / delete, custom connectors between cards and workspaces, and all-zoom corner drag-resizing.
 - **Image cards & external drag-and-drop**: Drag images directly from your desktop onto the canvas, paste screenshots with `Ctrl/Cmd+V`, or pick local files / remote URLs from the dock. Stored cleanly outside `board.json` with SHA-256 deduplication, auto-optimization for oversized static images, aspect-ratio-locked resizing, and double-click full-size lightbox preview.
 - **Archive zone isolation**: Expanding the Archive zone shows archived workspaces without leaking archived sessions into active workspaces.
-- **Quick global settings & instant EN / 中文 language toggle**: Click the top-right gear menu (or project gallery / Command Center) to jump straight to Paseo's Global Plugin Settings or switch InfiniPanel instantly between **Auto**, **简体中文**, and **English** (persisted host-wide).
+- **Quick global settings, wheel mode & instant EN / 中文 toggle**: Switch mouse-wheel behavior anytime between **Scroll / Pan** and **Zoom** (with calibrated symmetric wheel zoom, Shift+wheel panning, and always-on trackpad pinch) from the bottom-left zoom pill, top-right gear menu, empty canvas right-click menu, or settings; and switch InfiniPanel instantly between **Auto**, **简体中文**, and **English** or jump straight to Paseo's Global Plugin Settings (all persisted host-wide).
 
 ### Markdown Sticky Notes & Todo Hub
 - **Cross-platform Markdown sticky notes**: Native React Native renderer supporting headings, bold/italic/strikethrough, inline code, fenced code blocks, blockquotes, tables, clickable links, and interactive `- [ ]` / `- [x]` checkboxes directly on the canvas.
@@ -39,7 +39,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 Install directly from GitHub on any Paseo `>= 0.20.0` daemon:
 
 ```bash
-paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.4.0
+paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.4.1
 ```
 
 Or install from a local clone for development:

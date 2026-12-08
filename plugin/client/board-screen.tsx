@@ -54,7 +54,8 @@ import {
   type DockItemKind,
 } from "./floating-chrome";
 import { ConnectingBanner, MultiSelectBar } from "./freeform-tools";
-import { cardKindMeta, swatchLabel, useLang, useLanguageControl } from "./i18n";
+import { cardKindMeta, swatchLabel, useLang } from "./i18n";
+import { useCanvasPreferences } from "./preferences";
 import { primeImageCache, useCardImageUri } from "./image-cache";
 import { ImportWizard } from "./import-wizard";
 import { InboxDrawer, type InboxTab } from "./inbox-drawer";
@@ -212,7 +213,7 @@ export function createBoardScreen(
     const c = theme.colors;
     const toast = useToast();
     const { isZh } = useLang();
-    const { preference: uiLanguage, setLanguage: setUiLanguage } = useLanguageControl();
+    const { language: uiLanguage, setLanguage: setUiLanguage, wheelMode, setWheelMode } = useCanvasPreferences();
     const L = useCallback(<T,>(en: T, zh: T): T => (isZh ? zh : en), [isZh]);
 
     const viewport = useRef<ViewportHandle>(null);
@@ -2079,6 +2080,14 @@ export function createBoardScreen(
         { kind: "divider", id: "div-view" },
         { kind: "item", id: "fit", icon: "Maximize2", label: L("Fit to view", "适配全部视野"), hint: "0", onPress: () => viewport.current?.fit(layout.bounds) },
         { kind: "item", id: "zoom-100", icon: "RotateCcw", label: L("Reset zoom (100%)", "重置缩放 100%"), hint: "⌘1", onPress: () => viewport.current?.zoomTo(1) },
+        {
+          kind: "item",
+          id: "toggle-wheel-mode",
+          icon: wheelMode === "zoom" ? "Move" : "ZoomIn",
+          label: wheelMode === "zoom" ? L("Wheel: switch to Scroll", "滚轮切换为：滚动平移") : L("Wheel: switch to Zoom", "滚轮切换为：缩放画布"),
+          hint: wheelMode === "zoom" ? L("Zoom", "当前缩放") : L("Scroll", "当前滚动"),
+          onPress: () => void setWheelMode(wheelMode === "zoom" ? "pan" : "zoom"),
+        },
         { kind: "item", id: "tidy", icon: "LayoutGrid", label: L("Tidy unlocked items", "整理全部未锁定项"), onPress: tidyAll },
       ];
       if (state.undoLabel) {
@@ -2131,6 +2140,7 @@ export function createBoardScreen(
                 dotColor={withAlpha(c.foregroundMuted, 0.24)}
                 accentColor={c.accent}
                 toolMode={toolMode}
+                wheelMode={wheelMode}
                 onZoomLevel={setZoom}
                 onScale={setScale}
                 onViewChange={onViewChange}
@@ -2451,6 +2461,8 @@ export function createBoardScreen(
                 projectName={snapshot.project?.name ?? L("Project", "项目")}
                 language={uiLanguage}
                 onChangeLanguage={(nextLang) => void setUiLanguage(nextLang)}
+                wheelMode={wheelMode}
+                onChangeWheelMode={(nextWheel) => void setWheelMode(nextWheel)}
                 onClose={() => setSettingsMenuOpen(false)}
                 onOpenGlobalSettings={openGlobalSettings}
                 onOpenProjectSettings={() => setSettingsOpen(true)}
@@ -2477,6 +2489,8 @@ export function createBoardScreen(
                 scale={scale}
                 zoom={zoom}
                 minimapOpen={minimapOpen}
+                wheelMode={wheelMode}
+                onChangeWheelMode={(nextWheel) => void setWheelMode(nextWheel)}
                 compact={hostLayout.compact}
                 onZoomOut={() => viewport.current?.zoomBy(1 / 1.25)}
                 onZoomIn={() => viewport.current?.zoomBy(1.25)}

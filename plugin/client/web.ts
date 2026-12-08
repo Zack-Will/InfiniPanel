@@ -1,5 +1,6 @@
 import { Platform } from "react-native";
 import { MAX_IMAGE_BYTES, normalizeImageMime, stripImageExtension } from "../shared/images";
+import { resolveWheelAction, type WheelMode } from "../shared/wheel";
 
 /**
  * Web-only DOM & CSS helpers.
@@ -12,6 +13,7 @@ interface WheelEventLike {
   deltaMode?: number;
   ctrlKey: boolean;
   metaKey: boolean;
+  shiftKey?: boolean;
   clientX: number;
   clientY: number;
   preventDefault(): void;
@@ -62,6 +64,7 @@ function isEditableTarget(target: KeyboardEventLike["target"]): boolean {
 export function attachWheelListener(
   node: unknown,
   handlers: {
+    getWheelMode?: () => WheelMode;
     onPan(dx: number, dy: number): void;
     onZoom(factor: number, clientX: number, clientY: number): void;
   },
@@ -72,16 +75,12 @@ export function attachWheelListener(
 
   const onWheel = (e: WheelEventLike) => {
     e.preventDefault();
-    const box = el.getBoundingClientRect?.() ?? { left: 0, top: 0 };
-    const lineScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1;
-    const dx = e.deltaX * lineScale;
-    const dy = e.deltaY * lineScale;
-    if (e.ctrlKey || e.metaKey) {
-      // Smooth exponential zoom for both trackpad pinch and Ctrl/Cmd + scroll wheel.
-      const clamped = Math.max(-120, Math.min(120, dy));
-      handlers.onZoom(Math.exp(-clamped * 0.0085), e.clientX - box.left, e.clientY - box.top);
-    } else {
-      handlers.onPan(-dx, -dy);
+    const action = resolveWheelAction(e, handlers.getWheelMode?.() ?? "pan");
+    if (action.kind === "zoom") {
+      const box = el.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+      handlers.onZoom(action.factor, e.clientX - box.left, e.clientY - box.top);
+    } else if (action.kind === "pan") {
+      handlers.onPan(action.dx, action.dy);
     }
   };
 

@@ -3,6 +3,7 @@ import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { PanResponder, Pressable, Text, View } from "react-native";
 import type { Board, LogEntry, Point, Snapshot } from "../shared/model";
+import type { WheelMode } from "../shared/wheel";
 import { Dot, toneColor } from "./agent-card";
 import { useLang, type UiLanguage } from "./i18n";
 import { workspaceTone, type CanvasLayout, type Rect } from "./layout";
@@ -601,6 +602,8 @@ export function SettingsMenu({
   projectName,
   language,
   onChangeLanguage,
+  wheelMode,
+  onChangeWheelMode,
   onClose,
   onOpenGlobalSettings,
   onOpenProjectSettings,
@@ -610,6 +613,8 @@ export function SettingsMenu({
   projectName: string;
   language?: UiLanguage;
   onChangeLanguage?(next: UiLanguage): void;
+  wheelMode?: WheelMode;
+  onChangeWheelMode?(next: WheelMode): void;
   onClose(): void;
   onOpenGlobalSettings?(): void;
   onOpenProjectSettings(): void;
@@ -619,10 +624,15 @@ export function SettingsMenu({
   const c = theme.colors;
   const glass = chromeSurface(theme);
   const activeLang: UiLanguage = language ?? "auto";
+  const activeWheel: WheelMode = wheelMode ?? "pan";
   const langOptions: readonly { value: UiLanguage; label: string }[] = [
     { value: "auto", label: L("Auto", "跟随") },
     { value: "zh-CN", label: "中文" },
     { value: "en", label: "EN" },
+  ];
+  const wheelOptions: readonly { value: WheelMode; icon: string; label: string }[] = [
+    { value: "pan", icon: "Move", label: L("Scroll", "滚动") },
+    { value: "zoom", icon: "ZoomIn", label: L("Zoom", "缩放") },
   ];
 
   const item = (
@@ -811,6 +821,82 @@ export function SettingsMenu({
             </Text>
           </>
         ) : null}
+        {onChangeWheelMode ? (
+          <>
+            <View style={{ height: 1, backgroundColor: c.border, marginVertical: 3, marginHorizontal: 6 }} />
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name={activeWheel === "zoom" ? "ZoomIn" : "Move"} size={13.5} color={c.foregroundMuted} />
+                <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500" }}>{L("Wheel", "滚轮模式")}</Text>
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: withAlpha(c.surface0, 0.9),
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  gap: 2,
+                }}
+              >
+                {wheelOptions.map((opt) => {
+                  const selected = activeWheel === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        opt.value === "pan"
+                          ? L("Switch wheel to Scroll / Pan", "切换滚轮为滚动平移")
+                          : L("Switch wheel to Zoom", "切换滚轮为缩放画布")
+                      }
+                      onPress={() => onChangeWheelMode(opt.value)}
+                      style={[
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          paddingHorizontal: 8,
+                          paddingVertical: 3.5,
+                          borderRadius: 6,
+                          backgroundColor: selected ? c.accent : "transparent",
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Icon name={opt.icon} size={11.5} color={selected ? c.accentForeground : c.foregroundMuted} />
+                      <Text
+                        style={{
+                          color: selected ? c.accentForeground : c.foregroundMuted,
+                          fontSize: 11,
+                          fontWeight: selected ? "600" : "500",
+                        }}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+            <Text style={{ color: c.foregroundMuted, fontSize: 10.5, paddingHorizontal: 10, paddingBottom: 4 }}>
+              {activeWheel === "zoom"
+                ? L("Wheel zooms · Shift + wheel or drag pans", "滚轮缩放画布 · Shift + 滚轮或拖拽平移")
+                : L("Wheel pans · Ctrl/Cmd + wheel zooms", "滚轮平移画布 · Ctrl/Cmd + 滚轮缩放")}
+            </Text>
+          </>
+        ) : null}
       </View>
     </View>
   );
@@ -823,6 +909,8 @@ export function FloatingZoomPill({
   scale,
   zoom,
   minimapOpen,
+  wheelMode,
+  onChangeWheelMode,
   compact,
   onZoomOut,
   onZoomIn,
@@ -834,6 +922,8 @@ export function FloatingZoomPill({
   scale: number;
   zoom: ZoomLevel;
   minimapOpen: boolean;
+  wheelMode?: WheelMode;
+  onChangeWheelMode?(next: WheelMode): void;
   compact: boolean;
   onZoomOut(): void;
   onZoomIn(): void;
@@ -845,6 +935,7 @@ export function FloatingZoomPill({
   const { L } = useLang();
   const glass = chromeSurface(theme);
   const zoomText = zoom === "far" ? L("Far", "远") : zoom === "near" ? L("Near", "近") : L("Mid", "中");
+  const activeWheel: WheelMode = wheelMode ?? "pan";
   return (
     <View
       style={[
@@ -886,6 +977,72 @@ export function FloatingZoomPill({
             <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{zoomText}</Text>
           </View>
           <PillButton theme={theme} icon="Compass" active={minimapOpen} onPress={onToggleMinimap} />
+          {onChangeWheelMode ? (
+            <>
+              <View style={{ width: 1, height: 16, backgroundColor: c.border, marginHorizontal: 2 }} />
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  backgroundColor: withAlpha(c.surface0, 0.85),
+                  borderRadius: 9,
+                  padding: 2,
+                  gap: 1,
+                }}
+              >
+                {(
+                  [
+                    {
+                      value: "pan" as const,
+                      icon: "Move",
+                      label: L("Scroll", "滚动"),
+                      a11y: L("Wheel mode: Scroll canvas (Ctrl/Cmd + wheel zooms)", "滚轮模式：滚动平移画布（Ctrl/Cmd + 滚轮缩放）"),
+                    },
+                    {
+                      value: "zoom" as const,
+                      icon: "ZoomIn",
+                      label: L("Zoom", "缩放"),
+                      a11y: L("Wheel mode: Zoom canvas (Shift + wheel pans)", "滚轮模式：缩放画布（Shift + 滚轮平移）"),
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = activeWheel === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      accessibilityLabel={opt.a11y}
+                      accessibilityState={{ selected: active }}
+                      onPress={() => onChangeWheelMode(opt.value)}
+                      style={[
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          paddingHorizontal: 7,
+                          paddingVertical: 3.5,
+                          borderRadius: 7,
+                          backgroundColor: active ? c.surface2 : "transparent",
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Icon name={opt.icon} size={12.5} color={active ? c.accent : c.foregroundMuted} />
+                      <Text
+                        style={{
+                          color: active ? c.foreground : c.foregroundMuted,
+                          fontSize: 11.5,
+                          fontWeight: active ? "600" : "500",
+                        }}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
         </>
       ) : null}
     </View>

@@ -141,11 +141,16 @@ async function main() {
   assert.ok(effA.overriddenFields.includes("sidecar.enabled"));
   assert.ok(effA.overriddenFields.includes("sidecar.outputs.notifyMaster"));
 
-  // 2b. Display language settings default to "auto" and accept explicit "zh-CN" / "en"
+  // 2b. Display language & wheel mode settings defaults and validation
   assert.equal(OrchestrationSettingsSchema.parse({}).language, "auto");
   assert.equal(OrchestrationSettingsSchema.parse({ language: "zh-CN" }).language, "zh-CN");
   assert.equal(OrchestrationSettingsSchema.parse({ language: "en" }).language, "en");
   assert.throws(() => OrchestrationSettingsSchema.parse({ language: "fr" }));
+
+  assert.equal(OrchestrationSettingsSchema.parse({}).wheelMode, "pan");
+  assert.equal(OrchestrationSettingsSchema.parse({ wheelMode: "pan" }).wheelMode, "pan");
+  assert.equal(OrchestrationSettingsSchema.parse({ wheelMode: "zoom" }).wheelMode, "zoom");
+  assert.throws(() => OrchestrationSettingsSchema.parse({ wheelMode: "rotate" }));
 
   // 3. Server Inbox + Sidecar contract
   const home = await mkdtemp(join(tmpdir(), "infinipanel-contracts-"));

@@ -24,7 +24,7 @@ export function setUiLanguageLocal(next: UiLanguage): void {
   for (const listener of languageListeners) listener();
 }
 
-function subscribeLanguage(listener: () => void): () => void {
+export function subscribeUiLanguage(listener: () => void): () => void {
   languageListeners.add(listener);
   return () => languageListeners.delete(listener);
 }
@@ -62,7 +62,7 @@ export function resolveIsZh(preference: UiLanguage, hostLocale: string): boolean
 
 export function useLang(): { locale: string; preference: UiLanguage; isZh: boolean; L: <T>(en: T, zh: T) => T } {
   const { locale: hostLocale } = useTranslation(messages);
-  const preference = useSyncExternalStore(subscribeLanguage, getUiLanguage, getUiLanguage);
+  const preference = useSyncExternalStore(subscribeUiLanguage, getUiLanguage, getUiLanguage);
   const isZh = resolveIsZh(preference, hostLocale);
   const locale = preference === "auto" ? hostLocale : preference;
   return {
@@ -82,7 +82,7 @@ export function useLanguageControl(): {
   setLanguage(next: UiLanguage): Promise<boolean>;
 } {
   const settings = useSettings(orchestrationSettings);
-  const preference = useSyncExternalStore(subscribeLanguage, getUiLanguage, getUiLanguage);
+  const preference = useSyncExternalStore(subscribeUiLanguage, getUiLanguage, getUiLanguage);
   const savedLanguage = settings.status === "ready" ? settings.values.language : null;
 
   useEffect(() => {

@@ -22,6 +22,7 @@ import {
   type PanResponderGestureState,
 } from "react-native";
 import type { Point } from "../shared/model";
+import type { WheelMode } from "../shared/wheel";
 import { useLang } from "./i18n";
 import type { Rect } from "./layout";
 import { withAlpha } from "./theme-tokens";
@@ -101,6 +102,7 @@ interface Props {
   dotColor?: string;
   accentColor?: string;
   toolMode?: CanvasToolMode;
+  wheelMode?: WheelMode;
   onZoomLevel(level: ZoomLevel): void;
   onScale?(scale: number): void;
   /** Called after a gesture changes the view (debounce persistence on caller side). */
@@ -138,6 +140,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     dotColor,
     accentColor = "#7aa2f7",
     toolMode = "pan",
+    wheelMode = "pan",
     onZoomLevel,
     onScale,
     onViewChange,
@@ -170,6 +173,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
 
   const toolModeRef = useRef<CanvasToolMode>(toolMode);
   toolModeRef.current = toolMode;
+  const wheelModeRef = useRef<WheelMode>(wheelMode);
+  wheelModeRef.current = wheelMode;
   const onBackgroundTapRef = useRef(onBackgroundTap);
   onBackgroundTapRef.current = onBackgroundTap;
   const onContextMenuRef = useRef(onContextMenu);
@@ -417,6 +422,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   // Web wheel/trackpad pan & zoom (DOM logic isolated in client/web.ts).
   useEffect(() => {
     return attachWheelListener(container.current, {
+      getWheelMode: () => wheelModeRef.current,
       onPan: (dx, dy) => api.panBy(dx, dy),
       onZoom: (factor, x, y) => zoomAt(factor, x, y),
     });
