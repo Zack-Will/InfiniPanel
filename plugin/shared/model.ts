@@ -99,11 +99,17 @@ export type Snapshot = z.infer<typeof SnapshotSchema>;
 export const PointSchema = z.object({ x: z.number(), y: z.number() });
 export type Point = z.infer<typeof PointSchema>;
 
-/** A workspace drawn as a region (dashed rounded box) holding its agents and cards. */
+/** A workspace drawn as a region (dashed when unlocked, solid when locked) holding its agents and cards. */
 export const RegionSchema = z.object({
   /** Pinned world position; absent means auto layout. */
   pos: PointSchema.nullable(),
   collapsed: z.boolean(),
+  /** When true, the workspace region is locked in place on the canvas. */
+  locked: z.boolean().optional(),
+  /** Internal flag: true when `pos` was auto-snapshotted solely by locking an unpinned workspace. */
+  autoPinned: z.boolean().optional(),
+  /** Optional user-resized dimensions; width controls responsive column wrap for sessions & cards. */
+  size: z.object({ w: z.number(), h: z.number() }).nullable().optional(),
 });
 export type Region = z.infer<typeof RegionSchema>;
 
@@ -147,6 +153,10 @@ export const CardSchema = z.object({
   source: CardSourceSchema.optional(),
   /** Optional custom size override for future resizable cards. */
   size: z.object({ w: z.number(), h: z.number() }).nullable().optional(),
+  /** When true, the card is locked in place (cannot be dragged, resized, or accidentally deleted). */
+  locked: z.boolean().optional(),
+  /** When true, a workspace card keeps its user-dragged lane coordinates instead of auto-flowing in the bottom grid. */
+  pinnedPos: z.boolean().optional(),
 });
 export type Card = z.infer<typeof CardSchema>;
 
@@ -161,6 +171,10 @@ export const SectionSchema = z.object({
   workspaceIds: z.array(z.string()),
   collapsed: z.boolean(),
   pos: PointSchema.nullable().optional(),
+  /** When true, the thematic section frame is locked in place on the canvas. */
+  locked: z.boolean().optional(),
+  /** Internal flag: true when `pos` was auto-snapshotted solely by locking an unpinned section. */
+  autoPinned: z.boolean().optional(),
 });
 export type Section = z.infer<typeof SectionSchema>;
 

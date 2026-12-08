@@ -206,7 +206,9 @@ export function todoForItem(board: Board, item: TodoOrigin, actor: string, sourc
   const now = new Date().toISOString();
   return {
     id, kind: "todo", title: item.title, text: item.detail, url: null, color: "amber", done: false,
-    workspaceId, agentId: item.agentId, pos: defaultCardPos(board, workspaceId), createdBy: actor,
+    workspaceId, agentId: item.agentId,
+    pos: defaultCardPos(board, workspaceId, { kind: "todo", title: item.title, text: item.detail }),
+    createdBy: actor,
     source, createdAt: now, updatedAt: now,
   };
 }

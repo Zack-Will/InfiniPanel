@@ -1,5 +1,7 @@
-import { computeImageCardSize } from "../shared/images";
+import { CARD_GAP, CARD_SIZE, WORKSPACE_CARD_SIZE, estimateCardSize, isCustomWorkspaceCardPos, workspaceCardSize } from "../shared/card-layout";
 import type { AgentView, Board, Card, CardKind, Connector, ConnectorEndpoint, Point, Section, Snapshot, WorkspaceStatus, WorkspaceView } from "../shared/model";
+
+export { CARD_GAP, CARD_SIZE, WORKSPACE_CARD_SIZE, estimateCardSize, isCustomWorkspaceCardPos, workspaceCardSize };
 
 // ---------- Geometry ----------
 
@@ -30,14 +32,6 @@ export const G = {
   originX: 376,
   originY: 0,
 } as const;
-
-export const CARD_SIZE: Record<CardKind, { w: number; h: number }> = {
-  note: { w: 248, h: 124 },
-  link: { w: 248, h: 86 },
-  todo: { w: 248, h: 78 },
-  file: { w: 248, h: 80 },
-  image: { w: 280, h: 220 },
-};
 
 export const BUCKETS: readonly WorkspaceStatus[] = ["needs_input", "failed", "running", "attention", "done"];
 export const BUCKET_LABEL: Record<WorkspaceStatus, string> = {
@@ -74,6 +68,9 @@ export interface RegionLayout {
   nodes: TreeNode[];
   collapsed: boolean;
   pinned: boolean;
+  locked: boolean;
+  /** True when the user manually dragged the workspace frame to a custom width/height. */
+  customSized: boolean;
   /** True when at least one session card in this workspace has a custom manually dragged position. */
   hasPinnedAgents: boolean;
   agentCount: number;
@@ -85,7 +82,9 @@ export interface RegionLayout {
   cardCount: number;
   todoDone: number;
   todoTotal: number;
-  /** World origin of the region's card lane (right of its agent trees). Region card positions are relative to it. */
+  /** Region-local X offset of the subtle vertical divider between sessions (left) and cards (right) when both exist, else null. */
+  cardDividerX: number | null;
+  /** World origin of the region's right-side card lane. Region card positions are relative to it. */
   lane: Point;
   /** Agent tone counts, for the collapsed capsule. */
   tones: Partial<Record<Tone, number>>;
@@ -255,7 +254,14 @@ function shift(r: Rect, dx: number, dy: number): Rect {
   return { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h };
 }
 
-function flow(items: { w: number; h: number }[], startX: number, startY: number, width: number, gap: number) {
+function flow(
+  items: { w: number; h: number }[],
+  startX: number,
+  startY: number,
+  width: number,
+  gapX: number,
+  gapY = gapX,
+) {
   const points: Point[] = [];
   let x = startX;
   let y = startY;
@@ -263,26 +269,120 @@ function flow(items: { w: number; h: number }[], startX: number, startY: number,
   for (const item of items) {
     if (x > startX && x + item.w > startX + width) {
       x = startX;
-      y += rowH + gap;
+      y += rowH + gapY;
       rowH = 0;
     }
     points.push({ x, y });
-    x += item.w + gap;
+    x += item.w + gapX;
     rowH = Math.max(rowH, item.h);
   }
   return { points, bottom: items.length ? y + rowH : startY };
 }
 
-function cardDimensions(card: Card): { w: number; h: number } {
-  if (card.size && card.size.w >= 140 && card.size.h >= 48) return card.size;
-  if (card.kind === "image" && card.imageWidth && card.imageHeight) {
-    return computeImageCardSize(card.imageWidth, card.imageHeight, { hasCaption: Boolean(card.text.trim()) });
+/**
+ * Column-first vertical flow: stacks cards top-to-bottom up to `maxColH`, then wraps right into
+ * the next column so the right-side card lane never stretches a workspace taller than its sessions.
+ */
+function flowColumns(
+  items: readonly { w: number; h: number }[],
+  startX: number,
+  startY: number,
+  maxColH: number,
+  gapX: number,
+  gapY: number,
+) {
+  const points: Point[] = [];
+  let x = startX;
+  let y = startY;
+  let colW = 0;
+  let maxRight = startX;
+  let maxBottom = startY;
+  for (const item of items) {
+    if (y > startY && y + item.h > startY + maxColH) {
+      x += colW + gapX;
+      y = startY;
+      colW = 0;
+    }
+    points.push({ x, y });
+    y += item.h + gapY;
+    colW = Math.max(colW, item.w);
+    maxRight = Math.max(maxRight, x + item.w);
+    maxBottom = Math.max(maxBottom, y - gapY);
   }
-  return CARD_SIZE[card.kind] ?? CARD_SIZE.note;
+  return { points, right: maxRight, bottom: maxBottom };
 }
 
-/** Region body relative to its top-left: agent trees flowed (honoring optional custom agentPos), then anchored cards. */
-function layoutRegionBody(agents: AgentView[], cards: Card[], agentPos?: Readonly<Record<string, Point>>) {
+function rectsOverlapWithGap(a: Rect, b: Rect, gapX: number, gapY: number): boolean {
+  return a.x < b.x + b.w + gapX && a.x + a.w + gapX > b.x && a.y < b.y + b.h + gapY && a.y + a.h + gapY > b.y;
+}
+
+/**
+ * Flows unpinned rectangles left-to-right within `[startX, startX + width]` starting at `startY`,
+ * automatically routing around any pre-placed obstacle rectangles (such as pinned/locked workspaces)
+ * so auto-placed elements never collide with manually positioned siblings.
+ */
+function flowAvoidingObstacles(
+  items: readonly { w: number; h: number }[],
+  obstacles: readonly Rect[],
+  startX: number,
+  startY: number,
+  width: number,
+  gapX: number,
+  gapY = gapX,
+): { points: Point[]; bottom: number } {
+  if (obstacles.length === 0) return flow(items as { w: number; h: number }[], startX, startY, width, gapX, gapY);
+
+  const taken: Rect[] = [...obstacles];
+  const points: Point[] = [];
+  let maxBottom = startY;
+  const maxRight = startX + width;
+
+  for (const item of items) {
+    let x = startX;
+    let y = startY;
+    for (let guard = 0; guard < 200; guard++) {
+      const cand: Rect = { x, y, w: item.w, h: item.h };
+      const blockers = taken.filter((o) => rectsOverlapWithGap(cand, o, gapX, gapY));
+      if (blockers.length === 0) break;
+
+      const nextX = Math.max(...blockers.map((o) => Math.ceil(o.x + o.w + gapX)));
+      if (nextX + item.w <= maxRight) {
+        x = nextX;
+      } else {
+        const bandBlockers = taken.filter((o) => y < o.y + o.h + gapY && y + item.h + gapY > o.y);
+        const nextY = bandBlockers.length
+          ? Math.min(...bandBlockers.map((o) => Math.ceil(o.y + o.h + gapY)))
+          : y + item.h + gapY;
+        y = Math.max(y + 1, nextY);
+        x = startX;
+      }
+    }
+    const placed: Rect = { x, y, w: item.w, h: item.h };
+    taken.push(placed);
+    points.push({ x, y });
+    maxBottom = Math.max(maxBottom, placed.y + placed.h);
+  }
+
+  return { points, bottom: items.length ? maxBottom : startY };
+}
+
+function cardDimensions(card: Card): { w: number; h: number } {
+  return estimateCardSize(card);
+}
+
+/**
+ * Region body relative to its top-left (Height-Anchored Right-Lane Multi-Column Grid):
+ * - Left area: agent trees flowed horizontally across `sessionFlowW`.
+ * - Right area (`lane`): workspace cards (`280×120` uniform row-aligned with hover-to-expand) stacked
+ *   column-first up to the session area's height, wrapping into additional columns to the right so
+ *   cards never create a bottom-left void and tall notes unfold smoothly downward inside the right lane.
+ */
+function layoutRegionBody(
+  agents: AgentView[],
+  cards: Card[],
+  agentPos?: Readonly<Record<string, Point>>,
+  customSize?: { w: number; h: number } | null,
+) {
   const { roots, children } = buildTrees(agents);
   const latest = (root: AgentView): string => {
     let best = root.updatedAt;
@@ -294,10 +394,16 @@ function layoutRegionBody(agents: AgentView[], cards: Card[], agentPos?: Readonl
     }
     return best;
   };
+  const cardLaneReserve = cards.length > 0 ? WORKSPACE_CARD_SIZE.w + 28 : 0;
+  const sessionFlowW =
+    customSize && customSize.w >= G.regionMinW
+      ? Math.max(G.mainW, Math.round(customSize.w) - G.regionPad * 2 - cardLaneReserve)
+      : G.regionFlowWidth;
+
   // Most recently active tree first: with many Mains in one workspace, what moved lately leads.
   const trees = [...roots].sort((a, b) => latest(b).localeCompare(latest(a))).map((root) => layoutTree(root, children));
   const top = G.regionHeader + G.regionPad;
-  const placed = flow(trees, G.regionPad, top, G.regionFlowWidth, G.treeGap);
+  const placed = flow(trees, G.regionPad, top, sessionFlowW, G.treeGap, G.rowGap);
   const nodes: TreeNode[] = [];
   trees.forEach((tree, i) => {
     const p = placed.points[i];
@@ -330,31 +436,93 @@ function layoutRegionBody(agents: AgentView[], cards: Card[], agentPos?: Readonl
   const hasPinnedAgents = nodes.some((n) => Boolean(n.pinned));
   const treesRight = nodes.reduce((m, n) => Math.max(m, n.rect.x + n.rect.w), 0);
   const treesBottom = nodes.reduce((m, n) => Math.max(m, n.rect.y + n.rect.h), top);
-  // Cards attached to the workspace sit in a lane right of the trees, so they never cover an agent.
-  const lane = { x: nodes.length ? treesRight + G.treeGap : G.regionPad, y: top };
+
+  // Cards attached to the workspace sit in a dedicated right-side lane separated by a crisp hairline divider.
+  const cardDividerX = nodes.length > 0 && cards.length > 0 ? treesRight + 14 : null;
+  const lane = {
+    x: nodes.length > 0 ? treesRight + 28 : G.regionPad,
+    y: top,
+  };
+
   let right = treesRight;
-  let bottom = nodes.length ? treesBottom : top + G.regionEmptyH;
-  const rawCards = cards.map((card) => {
-    const size = cardDimensions(card);
-    const rect = { x: lane.x + Math.max(0, card.pos.x), y: lane.y + Math.max(0, card.pos.y), w: size.w, h: size.h };
+  let bottom = nodes.length ? treesBottom : cards.length ? top : top + G.regionEmptyH;
+
+  const indexed = cards.map((card, index) => ({
+    card,
+    size: workspaceCardSize(card),
+    customPos: isCustomWorkspaceCardPos(card),
+    index,
+  }));
+
+  const autoItems = indexed
+    .filter((item) => !item.customPos)
+    .sort(
+      (a, b) =>
+        Math.max(0, a.card.pos.y) - Math.max(0, b.card.pos.y) ||
+        Math.max(0, a.card.pos.x) - Math.max(0, b.card.pos.x) ||
+        a.index - b.index,
+    );
+  const pinnedItems = indexed.filter((item) => item.customPos);
+
+  // Anchor card column height to the session area's height (or custom workspace height if taller)
+  // so multi-card workspaces wrap right into columns instead of creating a bottom-left void.
+  const customInnerH =
+    customSize && customSize.h >= 120 ? Math.max(G.mainH, Math.round(customSize.h) - top - G.regionPad - G.regionFooter) : 0;
+  const baseColH = nodes.length > 0 ? Math.max(G.mainH, treesBottom - top) : G.mainH * 2 + G.rowGap;
+  const maxColH = Math.max(baseColH, customInnerH);
+
+  const autoFlowed = flowColumns(
+    autoItems.map((i) => i.size),
+    lane.x,
+    lane.y,
+    maxColH,
+    14,
+    G.rowGap,
+  );
+
+  const placedCards: { card: Card; rect: Rect; size: { w: number; h: number }; index: number }[] = [];
+  autoItems.forEach((item, i) => {
+    const p = autoFlowed.points[i];
+    const rect: Rect = { x: p.x, y: p.y, w: item.size.w, h: item.size.h };
+    placedCards.push({ card: item.card, rect, size: item.size, index: item.index });
     right = Math.max(right, rect.x + rect.w);
     bottom = Math.max(bottom, rect.y + rect.h);
-    return { card, rect, size };
   });
-  const regionH = bottom + G.regionPad + G.regionFooter;
-  const maxContentBottom = regionH - G.regionFooter - 10;
-  const cardRects: CardLayout[] = rawCards.map(({ card, rect, size }) => ({
-    card,
-    rect,
-    maxHeight: Math.max(size.h, maxContentBottom - rect.y),
-  }));
+  for (const item of pinnedItems) {
+    const rect: Rect = {
+      x: lane.x + Math.max(0, item.card.pos.x),
+      y: lane.y + Math.max(0, item.card.pos.y),
+      w: item.size.w,
+      h: item.size.h,
+    };
+    placedCards.push({ card: item.card, rect, size: item.size, index: item.index });
+    right = Math.max(right, rect.x + rect.w);
+    bottom = Math.max(bottom, rect.y + rect.h);
+  }
+
+  const autoW = Math.max(G.regionMinW, right + G.regionPad);
+  const autoH = bottom + G.regionPad + G.regionFooter;
+  const finalW = customSize && customSize.w >= G.regionMinW ? Math.max(autoW, Math.round(customSize.w)) : autoW;
+  const finalH = customSize && customSize.h >= 120 ? Math.max(autoH, Math.round(customSize.h)) : autoH;
+
+  const cardRects: CardLayout[] = placedCards
+    .slice()
+    .sort((a, b) => a.index - b.index)
+    .map(({ card, rect, size }) => ({
+      card,
+      rect,
+      // Strict resting height matching the 120px session row grid (or custom resized height); overflow unfolds cleanly on hover/select.
+      maxHeight: size.h,
+    }));
+
   return {
     nodes,
     cardRects,
     lane,
+    cardDividerX,
     hasPinnedAgents,
-    w: Math.max(G.regionMinW, right + G.regionPad),
-    h: regionH,
+    w: finalW,
+    h: finalH,
   };
 }
 
@@ -406,9 +574,18 @@ export function computeLayout(
       const t = agentTone(a);
       tones[t] = (tones[t] ?? 0) + 1;
     }
+    const customSize = state?.size ?? null;
     const body = collapsed
-      ? { nodes: [] as TreeNode[], cardRects: [] as CardLayout[], lane: { x: 0, y: 0 }, hasPinnedAgents: false, w: G.capsuleW, h: G.capsuleH }
-      : layoutRegionBody(agents, regionCards, board.agentPos);
+      ? {
+          nodes: [] as TreeNode[],
+          cardRects: [] as CardLayout[],
+          lane: { x: 0, y: 0 },
+          cardDividerX: null as number | null,
+          hasPinnedAgents: false,
+          w: G.capsuleW,
+          h: G.capsuleH,
+        }
+      : layoutRegionBody(agents, regionCards, board.agentPos, customSize);
     const region: RegionLayout = {
       key: `ws:${workspace.id}`,
       workspace,
@@ -416,6 +593,8 @@ export function computeLayout(
       nodes: body.nodes,
       collapsed,
       pinned: Boolean(state?.pos),
+      locked: Boolean(state?.locked),
+      customSized: Boolean(customSize),
       hasPinnedAgents: body.hasPinnedAgents,
       agentCount: agents.length,
       hiddenArchived: all.length - agents.length,
@@ -424,6 +603,7 @@ export function computeLayout(
       cardCount: regionCards.length,
       todoDone,
       todoTotal: todos.length,
+      cardDividerX: body.cardDividerX,
       lane: body.lane,
       tones,
     };
@@ -455,9 +635,29 @@ export function computeLayout(
   const liveAll = onCanvas.filter((w) => !w.archived);
   const liveById = new Map(liveAll.map((w) => [w.id, makeRegion(w)]));
 
-  // Place pinned unsectioned regions where pinned.
-  for (const [id, built] of liveById) {
-    if (!sectionedWs.has(id) && built.pin) place(built, built.pin);
+  // Place pinned unsectioned regions in top-to-bottom order, separating any vertical overlap caused by
+  // an upper workspace growing taller, and track all as obstacles for unpinned bands.
+  const pinnedUnsectioned = Array.from(liveById.entries())
+    .filter(([id, built]) => !sectionedWs.has(id) && built.pin !== null)
+    .map(([, built]) => built)
+    .sort((a, b) => a.pin!.y - b.pin!.y || a.pin!.x - b.pin!.x);
+  const pinnedUnsectionedRects: Rect[] = [];
+  for (const built of pinnedUnsectioned) {
+    let x = built.pin!.x;
+    let yPos = built.pin!.y;
+    for (let pass = 0; pass < pinnedUnsectionedRects.length; pass++) {
+      let shifted = false;
+      for (const prev of pinnedUnsectionedRects) {
+        const cand: Rect = { x, y: yPos, w: built.region.rect.w, h: built.region.rect.h };
+        if (rectsOverlapWithGap(cand, prev, G.regionGap, G.regionGap)) {
+          yPos = Math.ceil(prev.y + prev.h + G.regionGap);
+          shifted = true;
+        }
+      }
+      if (!shifted) break;
+    }
+    place(built, { x, y: yPos });
+    pinnedUnsectionedRects.push({ ...built.region.rect });
   }
 
   let y: number = G.originY;
@@ -490,7 +690,9 @@ export function computeLayout(
         todoDone,
         todoTotal,
       });
-      if (!section.pos) y = origin.y + G.capsuleH + G.bandGap;
+      if (!section.pos || (origin.x < G.originX + G.flowWidth && origin.x + G.capsuleW > G.originX)) {
+        y = Math.max(y, origin.y + G.capsuleH + G.bandGap);
+      }
       continue;
     }
 
@@ -511,23 +713,61 @@ export function computeLayout(
 
     const innerX = origin.x + G.sectionPad;
     const innerY = origin.y + G.sectionTopPad;
-    const placed = flow(members.map((m) => m.region.rect), innerX, innerY, G.flowWidth - G.sectionPad * 2, G.regionGap);
+    const pinnedMembers = members.filter((m) => m.pin !== null);
+    const unpinnedMembers = members.filter((m) => m.pin === null);
+
+    // Place pinned/locked members in top-to-bottom spatial order. Even when two workspaces are
+    // both locked, if the upper workspace grows taller (e.g. new sessions or bottom card tier),
+    // smoothly push the lower workspace down to maintain G.regionGap so headers never get crushed.
+    const orderedPinned = [...pinnedMembers].sort((a, b) => a.pin!.y - b.pin!.y || a.pin!.x - b.pin!.x);
+    const obstacleRects: Rect[] = [];
+    for (const m of orderedPinned) {
+      let x = m.pin!.x;
+      let y = m.pin!.y;
+      for (let pass = 0; pass < obstacleRects.length; pass++) {
+        let shifted = false;
+        for (const prev of obstacleRects) {
+          const cand: Rect = { x, y, w: m.region.rect.w, h: m.region.rect.h };
+          if (rectsOverlapWithGap(cand, prev, G.regionGap, G.regionGap)) {
+            y = Math.ceil(prev.y + prev.h + G.regionGap);
+            shifted = true;
+          }
+        }
+        if (!shifted) break;
+      }
+      place(m, { x, y });
+      obstacleRects.push({ ...m.region.rect });
+    }
+    const placed = flowAvoidingObstacles(
+      unpinnedMembers.map((m) => m.region.rect),
+      obstacleRects,
+      innerX,
+      innerY,
+      G.flowWidth - G.sectionPad * 2,
+      G.regionGap,
+    );
+    unpinnedMembers.forEach((m, i) => place(m, placed.points[i]));
+
+    let minLeft = origin.x;
+    let minTop = origin.y;
     let maxRight = origin.x + 420;
     let maxBottom = innerY + 80;
-    members.forEach((m, i) => {
-      const p = m.pin ?? placed.points[i];
-      place(m, p);
+    for (const m of members) {
+      minLeft = Math.min(minLeft, m.region.rect.x - G.sectionPad);
+      minTop = Math.min(minTop, m.region.rect.y - G.sectionTopPad);
       maxRight = Math.max(maxRight, m.region.rect.x + m.region.rect.w);
       maxBottom = Math.max(maxBottom, m.region.rect.y + m.region.rect.h);
-    });
+    }
     const rect: Rect = {
-      x: origin.x,
-      y: origin.y,
-      w: maxRight - origin.x + G.sectionPad,
-      h: maxBottom - origin.y + G.sectionPad,
+      x: minLeft,
+      y: minTop,
+      w: maxRight - minLeft + G.sectionPad,
+      h: maxBottom - minTop + G.sectionPad,
     };
     sections.push({ section, rect, collapsed: false, memberCount: members.length, tones, todoDone, todoTotal });
-    if (!section.pos) y = rect.y + rect.h + G.bandGap;
+    if (!section.pos || (rect.x < G.originX + G.flowWidth && rect.x + rect.w > G.originX)) {
+      y = Math.max(y, rect.y + rect.h + G.bandGap);
+    }
   }
 
   // 1b. Unsectioned live regions: one band per status.
@@ -541,7 +781,14 @@ export function computeLayout(
       .sort((a, b) => activity(b.region.workspace).localeCompare(activity(a.region.workspace)));
     if (!members.length) continue;
     bands.push({ bucket, x: G.originX, y, count: members.length });
-    const placed = flow(members.map((m) => m.region.rect), G.originX, y + G.bandLabel, G.flowWidth, G.regionGap);
+    const placed = flowAvoidingObstacles(
+      members.map((m) => m.region.rect),
+      pinnedUnsectionedRects,
+      G.originX,
+      y + G.bandLabel,
+      G.flowWidth,
+      G.regionGap,
+    );
     members.forEach((m, i) => place(m, placed.points[i]));
     y = placed.bottom + G.bandGap;
   }
@@ -825,4 +1072,108 @@ export function freeSpot(layout: CanvasLayout): Point {
     return { x: last.x, y: last.y + last.h + 16 };
   }
   return { x: layout.ctrl.x, y: layout.ctrl.y + layout.ctrl.h + 24 };
+}
+
+export type CanvasHitTarget =
+  | { kind: "card"; cardId: string }
+  | { kind: "control" }
+  | { kind: "agent"; workspaceId: string; agentId: string }
+  | { kind: "region"; workspaceId: string }
+  | { kind: "archive" }
+  | { kind: "section"; sectionId: string }
+  | { kind: "canvas" };
+
+/**
+ * Pure z-order hit test for a world point on the canvas (topmost interactive layer wins).
+ * Priority: selected card -> cards -> control zone -> session cards -> selected/other regions -> archive -> sections -> canvas.
+ */
+export function hitTestCanvas(
+  layout: CanvasLayout,
+  world: Point,
+  options?: { selectedCardId?: string | null; selectedRegionId?: string | null },
+): CanvasHitTarget {
+  if (options?.selectedCardId) {
+    const sel = layout.cards.find((c) => c.card.id === options.selectedCardId);
+    if (sel && contains(sel.rect, world)) return { kind: "card", cardId: sel.card.id };
+  }
+  for (let i = layout.cards.length - 1; i >= 0; i--) {
+    const cl = layout.cards[i];
+    if (contains(cl.rect, world)) return { kind: "card", cardId: cl.card.id };
+  }
+
+  if (contains(layout.ctrl, world)) return { kind: "control" };
+
+  // Session cards live inside expanded regions above the region background.
+  const orderedRegions = options?.selectedRegionId
+    ? [
+        ...layout.regions.filter((r) => r.workspace.id !== options.selectedRegionId),
+        ...layout.regions.filter((r) => r.workspace.id === options.selectedRegionId),
+      ]
+    : layout.regions;
+
+  for (let i = orderedRegions.length - 1; i >= 0; i--) {
+    const reg = orderedRegions[i];
+    if (reg.collapsed) continue;
+    for (let j = reg.nodes.length - 1; j >= 0; j--) {
+      const node = reg.nodes[j];
+      if (contains(node.rect, world)) {
+        return { kind: "agent", workspaceId: reg.workspace.id, agentId: node.agent.id };
+      }
+    }
+  }
+
+  for (let i = orderedRegions.length - 1; i >= 0; i--) {
+    const reg = orderedRegions[i];
+    if (contains(reg.rect, world)) return { kind: "region", workspaceId: reg.workspace.id };
+  }
+
+  if (layout.archive && contains(layout.archive.rect, world)) {
+    return { kind: "archive" };
+  }
+
+  for (let i = layout.sections.length - 1; i >= 0; i--) {
+    const sec = layout.sections[i];
+    if (contains(sec.rect, world)) return { kind: "section", sectionId: sec.section.id };
+    if (!sec.collapsed) {
+      // Include the floating title pill perched at top: -15 above expanded sections.
+      const pillRect: Rect = {
+        x: sec.rect.x + 12,
+        y: sec.rect.y - 20,
+        w: Math.min(Math.max(sec.rect.w, 260), 380),
+        h: 34,
+      };
+      if (contains(pillRect, world)) return { kind: "section", sectionId: sec.section.id };
+    }
+  }
+
+  return { kind: "canvas" };
+}
+
+/**
+ * Computes an on-screen top-left position for a floating context menu, flipping left/up near
+ * viewport edges and clamping neatly within padding so the menu never clips offscreen.
+ */
+export function clampContextMenuPosition(
+  anchor: Point,
+  menuSize: { w: number; h: number },
+  viewportSize: { w: number; h: number },
+  pad = 10,
+): Point {
+  const maxX = Math.max(pad, viewportSize.w - menuSize.w - pad);
+  const maxY = Math.max(pad, viewportSize.h - menuSize.h - pad);
+
+  let x = anchor.x;
+  if (x + menuSize.w > viewportSize.w - pad) {
+    x = anchor.x - menuSize.w >= pad ? anchor.x - menuSize.w : maxX;
+  }
+
+  let y = anchor.y;
+  if (y + menuSize.h > viewportSize.h - pad) {
+    y = anchor.y - menuSize.h >= pad ? anchor.y - menuSize.h : maxY;
+  }
+
+  return {
+    x: Math.round(Math.max(pad, Math.min(maxX, x))),
+    y: Math.round(Math.max(pad, Math.min(maxY, y))),
+  };
 }

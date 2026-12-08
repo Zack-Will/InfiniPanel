@@ -33,12 +33,14 @@ import {
   type Point,
   type Section,
 } from "../shared/model";
+import { CARD_GAP, arrangeWorkspaceCardPositions, nextCardSlot } from "../shared/card-layout";
 import { createHoverPreviewController, type ChatDrawerState } from "../shared/hover-preview";
 import { computeImageCardSize } from "../shared/images";
-import { toggleMarkdownTaskLine } from "../shared/markdown";
+import { stripMarkdown, toggleMarkdownTaskLine } from "../shared/markdown";
 import { masterStartRpc, masterStatusRpc, type MasterStatus } from "../shared/orchestration";
 import { collectTodos } from "../shared/todos";
 import { AgentChatDrawer } from "./chat-drawer";
+import { CanvasContextMenu, type ContextMenuEntry, type ContextMenuHeader } from "./context-menu";
 import { ArchiveView, BandLabelView, CardView, ControlZone, RegionView, SectionView, VisualLinksLayer } from "./elements";
 import {
   AgentChangeToast,
@@ -48,10 +50,11 @@ import {
   Minimap,
   OrganizeMenu,
   QuickSearchModal,
+  SettingsMenu,
   type DockItemKind,
 } from "./floating-chrome";
 import { ConnectingBanner, MultiSelectBar } from "./freeform-tools";
-import { cardKindMeta, swatchLabel, useLang } from "./i18n";
+import { cardKindMeta, swatchLabel, useLang, useLanguageControl } from "./i18n";
 import { primeImageCache, useCardImageUri } from "./image-cache";
 import { ImportWizard } from "./import-wizard";
 import { InboxDrawer, type InboxTab } from "./inbox-drawer";
@@ -65,10 +68,12 @@ import {
   computeVisualLinks,
   detachedCardWorldPos,
   freeSpot,
+  hitTestCanvas,
   rectsIntersect,
   regionAt,
   resolveCardPlacement,
   trayWorkspaces,
+  type CanvasHitTarget,
   type CanvasLayout,
   type Rect,
 } from "./layout";
@@ -159,6 +164,7 @@ type Dialog =
       uploadingImage?: boolean;
       color: CardColor;
       done: boolean;
+      locked: boolean;
       target: { workspaceId: string | null; pos: Point };
     }
   | { kind: "workspace"; title: string; pos: Point | null; busy: boolean }
@@ -169,6 +175,7 @@ type Dialog =
       color: CardColor;
       workspaceIds: string[];
       pos: Point | null;
+      locked: boolean;
     }
   | {
       kind: "dispatch";
@@ -191,17 +198,21 @@ function placeCard(
   return resolveCardPlacement(layout, world, kind, actualSize);
 }
 
-function nextSlotInRegion(board: Board, workspaceId: string): Point {
+function nextSlotInRegion(board: Board, workspaceId: string, kind: CardKind = "todo"): Point {
   const existing = board.cards.filter((c) => c.workspaceId === workspaceId);
-  return { x: 0, y: existing.length * 108 };
+  return nextCardSlot(existing, { x: 0, y: 0 }, CARD_SIZE[kind] ?? CARD_SIZE.todo, CARD_GAP);
 }
 
-export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => void) {
+export function createBoardScreen(
+  openScreen: (input: PluginOpenScreenInput) => void,
+  openGlobalSettings?: () => void,
+) {
   return function BoardScreen({ theme, params, navigation, host, layout: hostLayout }: PluginScreenProps) {
     const projectId = params.projectId ?? "";
     const c = theme.colors;
     const toast = useToast();
     const { isZh } = useLang();
+    const { preference: uiLanguage, setLanguage: setUiLanguage } = useLanguageControl();
     const L = useCallback(<T,>(en: T, zh: T): T => (isZh ? zh : en), [isZh]);
 
     const viewport = useRef<ViewportHandle>(null);
@@ -239,6 +250,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const [todoOpen, setTodoOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+    const [contextMenu, setContextMenu] = useState<{ screen: Point; world: Point; target: CanvasHitTarget } | null>(null);
     const [compactAddOpen, setCompactAddOpen] = useState(false);
     const [compactOrganizeOpen, setCompactOrganizeOpen] = useState(false);
     const [lightboxCardId, setLightboxCardId] = useState<string | null>(null);
@@ -379,6 +392,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       organizeOpen ||
       searchOpen ||
       settingsOpen ||
+      settingsMenuOpen ||
+      Boolean(contextMenu) ||
       wizardOpen ||
       compactAddOpen ||
       compactOrganizeOpen ||
@@ -407,6 +422,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       setDraggingAgentId(null);
       setFocusWsId(null);
       setLightboxCardId(null);
+      setSettingsMenuOpen(false);
+      setContextMenu(null);
       closeChatDrawer();
       void setPrefs({ lastProjectId: projectId }).catch(() => undefined);
       getPrefs({})
@@ -451,6 +468,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const onViewChange = useCallback(
       (next: ViewState) => {
         setViewState(next);
+        setContextMenu((cur) => (cur ? null : cur));
         if (viewReady.current === "pending") return;
         if (saveTimer.current) clearTimeout(saveTimer.current);
         saveTimer.current = setTimeout(() => void setPrefs({ view: { projectId, view: next } }).catch(() => undefined), 900);
@@ -630,18 +648,30 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const batchDeleteCards = useCallback(() => {
       const picked = new Set(multiCards);
       if (!picked.size) return;
+      const lockedSet = new Set((board?.cards ?? []).filter((x) => picked.has(x.id) && x.locked).map((x) => x.id));
+      const removable = new Set([...picked].filter((id) => !lockedSet.has(id)));
+      if (!removable.size) {
+        toast.show(L("Selected cards are locked — unlock them before deleting", "所选卡片均已锁定，请先解锁后再删除"), { variant: "info" });
+        return;
+      }
       update(
         (b) => ({
           ...b,
-          cards: b.cards.filter((x) => !picked.has(x.id)),
+          cards: b.cards.filter((x) => !removable.has(x.id)),
           connectors: b.connectors?.filter(
-            (ln) => !(ln.from.type === "card" && picked.has(ln.from.id)) && !(ln.to.type === "card" && picked.has(ln.to.id)),
+            (ln) => !(ln.from.type === "card" && removable.has(ln.from.id)) && !(ln.to.type === "card" && removable.has(ln.to.id)),
           ),
         }),
-        L(`Delete ${picked.size} card${picked.size === 1 ? "" : "s"}`, `批量删除 ${picked.size} 张卡片`),
+        L(`Delete ${removable.size} card${removable.size === 1 ? "" : "s"}`, `批量删除 ${removable.size} 张卡片`),
       );
+      if (lockedSet.size > 0) {
+        toast.show(
+          L(`Kept ${lockedSet.size} locked card${lockedSet.size === 1 ? "" : "s"}`, `已跳过 ${lockedSet.size} 张锁定卡片`),
+          { variant: "info" },
+        );
+      }
       setMultiCards([]);
-    }, [multiCards, update, L]);
+    }, [multiCards, board, update, toast, L]);
 
     const alignSelected = useCallback(
       (mode: "left" | "top" | "stack") => {
@@ -649,8 +679,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         if (!current) return;
         const cardSet = new Set(multiCards);
         const regionSet = new Set(multiRegions);
-        const freeCards = current.cards.filter((cl) => cardSet.has(cl.card.id) && !cl.card.workspaceId);
-        const regs = current.regions.filter((r) => regionSet.has(r.workspace.id));
+        const freeCards = current.cards.filter((cl) => cardSet.has(cl.card.id) && !cl.card.workspaceId && !cl.card.locked);
+        const regs = current.regions.filter((r) => regionSet.has(r.workspace.id) && !r.locked);
         const allRects = [...freeCards.map((x) => x.rect), ...regs.map((x) => x.rect)];
         if (allRects.length < 2) return;
         const minX = Math.min(...allRects.map((r) => r.x));
@@ -669,7 +699,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               }
             }
             for (const r of regs) {
-              nextRegions[r.workspace.id] = { pos: clampWorldPoint({ x: minX, y: r.rect.y }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+              nextRegions[r.workspace.id] = { ...(b.regions[r.workspace.id] ?? {}), pos: clampWorldPoint({ x: minX, y: r.rect.y }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
             }
           } else if (mode === "top") {
             for (const cl of freeCards) {
@@ -680,7 +710,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               }
             }
             for (const r of regs) {
-              nextRegions[r.workspace.id] = { pos: clampWorldPoint({ x: r.rect.x, y: minY }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
+              nextRegions[r.workspace.id] = { ...(b.regions[r.workspace.id] ?? {}), pos: clampWorldPoint({ x: r.rect.x, y: minY }), collapsed: b.regions[r.workspace.id]?.collapsed ?? false };
             }
           } else {
             const ordered = [
@@ -696,7 +726,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   target.updatedAt = now;
                 }
               } else {
-                nextRegions[item.id] = { pos: clampWorldPoint({ x: minX, y: cursorY }), collapsed: b.regions[item.id]?.collapsed ?? false };
+                nextRegions[item.id] = { ...(b.regions[item.id] ?? {}), pos: clampWorldPoint({ x: minX, y: cursorY }), collapsed: b.regions[item.id]?.collapsed ?? false };
               }
               cursorY += item.rect.h + 20;
             }
@@ -716,6 +746,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         color: "blue",
         workspaceIds: [...multiRegions],
         pos: null,
+        locked: false,
       });
       setMultiCards([]);
       setMultiRegions([]);
@@ -810,32 +841,46 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         if (key.startsWith("sec:")) {
           const secId = key.slice(4);
           const sec = current.sections.find((s) => s.section.id === secId);
-          if (!sec) return;
+          if (!sec || sec.section.locked) return;
           const pos = clampWorldPoint({ x: sec.rect.x + delta.x, y: sec.rect.y + delta.y });
           update(
-            (b) => ({ ...b, sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos } : s)) }),
+            (b) => ({ ...b, sections: (b.sections ?? []).map((s) => (s.id === secId ? { ...s, pos, autoPinned: false } : s)) }),
             L(`Move section "${sec.section.title}"`, `移动分区「${sec.section.title}」`),
           );
           return;
         }
         if (key.startsWith("ws:")) {
           const region = current.regions.find((r) => r.key === key);
-          if (!region) return;
+          if (!region || region.locked) return;
           const id = region.workspace.id;
           const pos = clampWorldPoint({ x: region.rect.x + delta.x, y: region.rect.y + delta.y });
           update(
-            (b) => ({ ...b, regions: { ...b.regions, [id]: { pos, collapsed: b.regions[id]?.collapsed ?? false } } }),
+            (b) => ({ ...b, regions: { ...b.regions, [id]: { ...(b.regions[id] ?? {}), pos, autoPinned: false, collapsed: b.regions[id]?.collapsed ?? false } } }),
             L(`Move "${region.workspace.name}"`, `移动「${region.workspace.name}」`),
           );
           return;
         }
         if (key.startsWith("card:")) {
           const placed = current.cards.find((x) => `card:${x.card.id}` === key);
-          if (!placed) return;
+          if (!placed || placed.card.locked) return;
           const world = { x: placed.rect.x + delta.x, y: placed.rect.y + delta.y };
           const target = placeCard(current, world, placed.card.kind, { w: placed.rect.w, h: placed.rect.h });
+          // Dragging within the same workspace pins custom lane coords; dropping from outside joins the clean bottom grid.
+          const pinnedPos =
+            target.workspaceId === null
+              ? undefined
+              : placed.card.workspaceId === target.workspaceId
+                ? true
+                : false;
           update(
-            (b) => ({ ...b, cards: b.cards.map((x) => (x.id === placed.card.id ? { ...x, ...target, updatedAt: new Date().toISOString() } : x)) }),
+            (b) => ({
+              ...b,
+              cards: b.cards.map((x) =>
+                x.id === placed.card.id
+                  ? { ...x, ...target, pinnedPos, updatedAt: new Date().toISOString() }
+                  : x,
+              ),
+            }),
             L("Move card", "移动卡片"),
           );
         }
@@ -859,6 +904,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         uploadingImage: false,
         color: cardKind === "note" ? "amber" : "default",
         done: false,
+        locked: false,
         target,
       });
     }, []);
@@ -1060,7 +1106,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           return;
         }
         if (kind === "section") {
-          setDialog({ kind: "section", sectionId: null, title: "", color: "blue", workspaceIds: [], pos: clampWorldPoint({ x: world.x - 210, y: world.y - 40 }) });
+          setDialog({ kind: "section", sectionId: null, title: "", color: "blue", workspaceIds: [], pos: clampWorldPoint({ x: world.x - 210, y: world.y - 40 }), locked: false });
           return;
         }
         const size = CARD_SIZE[kind] ?? CARD_SIZE.note;
@@ -1106,6 +1152,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           uploadingImage: false,
           color: card.color ?? (card.kind === "note" ? "amber" : "default"),
           done: card.done,
+          locked: Boolean(card.locked),
           target: { workspaceId: card.workspaceId, pos: card.pos },
         });
       },
@@ -1124,8 +1171,17 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const resizeCard = useCallback(
       (cardId: string, size: { w: number; h: number }) =>
         update(
-          (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId ? { ...x, size, updatedAt: new Date().toISOString() } : x)) }),
+          (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId && !x.locked ? { ...x, size, updatedAt: new Date().toISOString() } : x)) }),
           L("Resize card", "调整卡片大小"),
+        ),
+      [update, L],
+    );
+
+    const resetCardSize = useCallback(
+      (cardId: string) =>
+        update(
+          (b) => ({ ...b, cards: b.cards.map((x) => (x.id === cardId && !x.locked ? { ...x, size: null, updatedAt: new Date().toISOString() } : x)) }),
+          L("Reset card size", "恢复卡片默认大小"),
         ),
       [update, L],
     );
@@ -1137,6 +1193,21 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           L("Toggle todo", "勾选待办"),
         ),
       [update, L],
+    );
+
+    const toggleLockCard = useCallback(
+      (cardId: string) => {
+        const cur = board?.cards.find((x) => x.id === cardId);
+        const nextLocked = !cur?.locked;
+        update(
+          (b) => ({
+            ...b,
+            cards: b.cards.map((x) => (x.id === cardId ? { ...x, locked: nextLocked, updatedAt: new Date().toISOString() } : x)),
+          }),
+          nextLocked ? L("Lock card", "锁定卡片") : L("Unlock card", "解锁卡片"),
+        );
+      },
+      [board, update, L],
     );
 
     const recolorCard = useCallback(
@@ -1156,6 +1227,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         const copy: Card = {
           ...card,
           id: newId("c"),
+          locked: false,
           pos: { x: card.pos.x + 24, y: card.pos.y + 24 },
           createdBy: "user",
           source: "user",
@@ -1172,12 +1244,13 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       (cardId: string) => {
         const current = layoutRef.current;
         const placed = current?.cards.find((x) => x.card.id === cardId);
+        if (placed?.card.locked) return;
         const worldPos = current && placed ? detachedCardWorldPos(current, placed) : { x: 20, y: 320 };
         update(
           (b) => ({
             ...b,
             cards: b.cards.map((x) =>
-              x.id === cardId ? { ...x, workspaceId: null, pos: worldPos, updatedAt: new Date().toISOString() } : x,
+              x.id === cardId ? { ...x, workspaceId: null, pinnedPos: undefined, pos: worldPos, updatedAt: new Date().toISOString() } : x,
             ),
           }),
           L("Detach from workspace", "移出工作区"),
@@ -1206,17 +1279,104 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     // Region & Section actions
     const toggleRegion = useCallback(
       (id: string) =>
-        update((b) => ({ ...b, regions: { ...b.regions, [id]: { pos: b.regions[id]?.pos ?? null, collapsed: !b.regions[id]?.collapsed } } })),
+        update((b) => ({
+          ...b,
+          regions: {
+            ...b.regions,
+            [id]: { ...(b.regions[id] ?? {}), pos: b.regions[id]?.pos ?? null, collapsed: !b.regions[id]?.collapsed },
+          },
+        })),
       [update],
+    );
+
+    const toggleLockRegion = useCallback(
+      (id: string) => {
+        const curState = board?.regions[id];
+        const nextLocked = !curState?.locked;
+        const placed = layoutRef.current?.regions.find((r) => r.workspace.id === id);
+        update(
+          (b) => {
+            const prev = b.regions[id] ?? { pos: null, collapsed: false };
+            const snapshotting = nextLocked && !prev.pos && Boolean(placed);
+            const pos = nextLocked
+              ? (prev.pos ?? (placed ? clampWorldPoint({ x: placed.rect.x, y: placed.rect.y }) : null))
+              : prev.autoPinned
+                ? null
+                : prev.pos;
+            return {
+              ...b,
+              regions: {
+                ...b.regions,
+                [id]: { ...prev, pos, locked: nextLocked, autoPinned: nextLocked ? snapshotting || prev.autoPinned : false },
+              },
+            };
+          },
+          nextLocked ? L("Lock workspace", "锁定工作区") : L("Unlock workspace", "解锁工作区"),
+        );
+      },
+      [board, update, L],
     );
 
     const unpinRegion = useCallback(
       (id: string) =>
         update(
-          (b) => ({ ...b, regions: { ...b.regions, [id]: { pos: null, collapsed: b.regions[id]?.collapsed ?? false } } }),
+          (b) => {
+            if (b.regions[id]?.locked) return b;
+            return {
+              ...b,
+              regions: { ...b.regions, [id]: { ...(b.regions[id] ?? {}), pos: null, autoPinned: false, collapsed: b.regions[id]?.collapsed ?? false } },
+            };
+          },
           L("Unpin workspace", "取消固定工作区"),
         ),
       [update, L],
+    );
+
+    const resizeRegion = useCallback(
+      (id: string, size: { w: number; h: number } | null) =>
+        update(
+          (b) => {
+            if (b.regions[id]?.locked) return b;
+            const prev = b.regions[id] ?? { pos: null, collapsed: false };
+            return {
+              ...b,
+              regions: {
+                ...b.regions,
+                [id]: { ...prev, size },
+              },
+            };
+          },
+          size ? L("Resize workspace", "调整工作区大小") : L("Reset workspace size", "恢复工作区自动尺寸"),
+        ),
+      [update, L],
+    );
+
+    const tidyWorkspaceCards = useCallback(
+      (workspaceId: string) => {
+        if (!board) return;
+        const inWs = board.cards.filter((c) => c.workspaceId === workspaceId);
+        if (inWs.length === 0) return;
+        const unlockedCount = inWs.filter((c) => !c.locked).length;
+        if (unlockedCount === 0) {
+          toast.show(L("All cards in this workspace are locked", "本工作区的卡片均已锁定"), { variant: "info" });
+          return;
+        }
+        const moves = arrangeWorkspaceCardPositions(board.cards, workspaceId);
+        const movedCount = Object.keys(moves).length;
+        if (movedCount === 0) {
+          toast.show(L("Workspace cards are already neatly arranged", "本工作区卡片列已经很整齐"), { variant: "info" });
+          return;
+        }
+        const now = new Date().toISOString();
+        update(
+          (b) => ({
+            ...b,
+            cards: b.cards.map((c) => (moves[c.id] ? { ...c, pos: moves[c.id], pinnedPos: false, updatedAt: now } : c)),
+          }),
+          L("Arrange workspace cards", "整理本工作区卡片列"),
+        );
+      },
+      [board, update, toast, L],
     );
 
     const toggleSection = useCallback(
@@ -1226,6 +1386,32 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           sections: (b.sections ?? []).map((s) => (s.id === sectionId ? { ...s, collapsed: !s.collapsed } : s)),
         })),
       [update],
+    );
+
+    const toggleLockSection = useCallback(
+      (sectionId: string) => {
+        const cur = board?.sections?.find((s) => s.id === sectionId);
+        if (!cur) return;
+        const nextLocked = !cur.locked;
+        const placed = layoutRef.current?.sections.find((s) => s.section.id === sectionId);
+        update(
+          (b) => ({
+            ...b,
+            sections: (b.sections ?? []).map((s) => {
+              if (s.id !== sectionId) return s;
+              const snapshotting = nextLocked && !s.pos && Boolean(placed);
+              const pos = nextLocked
+                ? (s.pos ?? (placed ? clampWorldPoint({ x: placed.rect.x, y: placed.rect.y }) : null))
+                : s.autoPinned
+                  ? null
+                  : s.pos;
+              return { ...s, pos, locked: nextLocked, autoPinned: nextLocked ? snapshotting || s.autoPinned : false };
+            }),
+          }),
+          nextLocked ? L("Lock section", "锁定分区") : L("Unlock section", "解锁分区"),
+        );
+      },
+      [board, update, L],
     );
 
     const editSection = useCallback(
@@ -1239,6 +1425,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           color: sec.color ?? "blue",
           workspaceIds: sec.workspaceIds,
           pos: sec.pos ?? null,
+          locked: Boolean(sec.locked),
         });
       },
       [board],
@@ -1300,7 +1487,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
               collapseDone: board.collapseDone && ws?.status === "done" ? false : board.collapseDone,
               regions: {
                 ...board.regions,
-                [wsId]: { pos: regionState?.pos ?? null, collapsed: false },
+                [wsId]: { ...(regionState ?? {}), pos: regionState?.pos ?? null, collapsed: false },
               },
             };
             update(() => nextBoard, L("Expand workspace to locate todo", "展开工作区以定位待办"));
@@ -1350,9 +1537,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
         update(
           (b) => ({
             ...b,
-            regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
+            regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, r.locked ? r : { ...r, pos: null }])),
             agentPos: {},
-            sections: b.sections?.map((s) => ({ ...s, pos: null })),
+            sections: b.sections?.map((s) => (s.locked ? s : { ...s, pos: null })),
           }),
           L("Tidy all", "整理全部"),
         ),
@@ -1375,11 +1562,20 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           if (dialog.kind !== "none") return;
           if (selectedConnectorId) deleteConnector(selectedConnectorId);
           else if (multiCards.length > 0) batchDeleteCards();
-          else if (selectedCardId) deleteCard(selectedCardId);
+          else if (selectedCardId) {
+            const target = board?.cards.find((x) => x.id === selectedCardId);
+            if (target?.locked) {
+              toast.show(L("Card is locked — click the lock button to unlock it first", "卡片已锁定，请先点击右上角小锁解锁后再删除"), { variant: "info" });
+              return;
+            }
+            deleteCard(selectedCardId);
+          }
         },
         onEscape: () => {
           clearAllSelections();
           setOrganizeOpen(false);
+          setSettingsMenuOpen(false);
+          setContextMenu(null);
           setInboxOpen(false);
           setTodoOpen(false);
           setSearchOpen(false);
@@ -1400,7 +1596,70 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
       batchDeleteCards,
       clearAllSelections,
       closeChatDrawer,
+      board,
+      toast,
+      L,
     ]);
+
+    const openContextMenuAt = useCallback(
+      (screen: Point, world: Point, explicitTarget?: CanvasHitTarget) => {
+        const current = layoutRef.current;
+        if (!current) return;
+        const target = explicitTarget ?? hitTestCanvas(current, world, { selectedCardId, selectedRegionId });
+        setOrganizeOpen(false);
+        setSettingsMenuOpen(false);
+        hoverPreviewRef.current?.closePreview();
+
+        const multiTotal = multiCards.length + multiRegions.length;
+        const hitsActiveMulti =
+          multiTotal >= 2 &&
+          ((target.kind === "card" && multiCards.includes(target.cardId)) ||
+            (target.kind === "region" && multiRegions.includes(target.workspaceId)));
+
+        if (!hitsActiveMulti) {
+          if (target.kind === "card") {
+            setSelectedCardId(target.cardId);
+            setSelectedRegionId(null);
+            setSelectedConnectorId(null);
+            setMultiCards([]);
+            setMultiRegions([]);
+          } else if (target.kind === "region") {
+            setSelectedRegionId(target.workspaceId);
+            setSelectedCardId(null);
+            setSelectedConnectorId(null);
+            setMultiCards([]);
+            setMultiRegions([]);
+          }
+        }
+        setContextMenu({ screen, world, target });
+      },
+      [selectedCardId, selectedRegionId, multiCards, multiRegions],
+    );
+
+    const onViewportContextMenu = useCallback(
+      (info: { screen: Point; world: Point }) => {
+        openContextMenuAt(info.screen, info.world);
+      },
+      [openContextMenuAt],
+    );
+
+    const onCardContextMenu = useCallback(
+      (cardId: string, clientX: number, clientY: number) => {
+        const pt = viewport.current?.clientToCanvas(clientX, clientY);
+        if (!pt) return;
+        openContextMenuAt(pt.screen, pt.world, { kind: "card", cardId });
+      },
+      [openContextMenuAt],
+    );
+
+    const onControlContextMenu = useCallback(
+      (clientX: number, clientY: number) => {
+        const pt = viewport.current?.clientToCanvas(clientX, clientY);
+        if (!pt) return;
+        openContextMenuAt(pt.screen, pt.world, { kind: "control" });
+      },
+      [openContextMenuAt],
+    );
 
     if (!projectId) return <Message theme={theme} text={L("Missing project parameter. Please open from the project list.", "缺少项目参数，请从项目列表进入。")} />;
     if (!board || !snapshot || !layout) return error ? <Message theme={theme} text={L(`Failed to load: ${error}`, `加载失败：${error}`)} /> : <Loading />;
@@ -1434,6 +1693,417 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
     const multiRegionSet = new Set(multiRegions);
     const hasMulti = multiCards.length + multiRegions.length >= 2;
 
+    const buildContextMenu = (): { header: ContextMenuHeader | null; items: ContextMenuEntry[] } => {
+      if (!contextMenu) return { header: null, items: [] };
+      const { target, world } = contextMenu;
+
+      // Multi-selection menu when right-clicking any item in an active multi-selection.
+      const onActiveMulti =
+        hasMulti &&
+        ((target.kind === "card" && multiCardSet.has(target.cardId)) ||
+          (target.kind === "region" && multiRegionSet.has(target.workspaceId)));
+
+      if (onActiveMulti) {
+        const total = multiCards.length + multiRegions.length;
+        const unlockedCardCount = board.cards.filter((x) => multiCardSet.has(x.id) && !x.locked).length;
+        const items: ContextMenuEntry[] = [
+          { kind: "item", id: "align-left", icon: "AlignLeft", label: L("Align left", "左对齐"), onPress: () => alignSelected("left") },
+          { kind: "item", id: "align-top", icon: "ArrowUp", label: L("Align top", "顶对齐"), onPress: () => alignSelected("top") },
+          { kind: "item", id: "stack", icon: "ListTree", label: L("Stack vertically", "纵排整理"), onPress: () => alignSelected("stack") },
+        ];
+        if (multiRegions.length > 0) {
+          items.push({ kind: "divider", id: "div-group" });
+          items.push({ kind: "item", id: "group-sec", icon: "Layers", label: L("Group into new section", "归入新主题分区"), onPress: groupSelectedRegions });
+        }
+        if (multiCards.length > 0) {
+          items.push({ kind: "divider", id: "div-color" });
+          items.push({ kind: "swatches", id: "batch-color", onPick: batchRecolorCards });
+          items.push({ kind: "divider", id: "div-del" });
+          items.push({
+            kind: "item",
+            id: "batch-del",
+            icon: "Trash2",
+            label:
+              unlockedCardCount > 0
+                ? L(`Delete ${unlockedCardCount} card${unlockedCardCount === 1 ? "" : "s"}`, `删除 ${unlockedCardCount} 张卡片`)
+                : L("Selected cards are locked", "所选卡片均已锁定"),
+            tone: "danger",
+            disabled: unlockedCardCount === 0,
+            onPress: batchDeleteCards,
+          });
+        }
+        items.push({ kind: "divider", id: "div-clear" });
+        items.push({ kind: "item", id: "clear-sel", icon: "X", label: L("Clear selection", "取消多选"), onPress: clearAllSelections });
+        return {
+          header: { icon: "MousePointer", title: L(`${total} items selected`, `已选 ${total} 个元素`), tint: c.accent },
+          items,
+        };
+      }
+
+      if (target.kind === "card") {
+        const card = board.cards.find((x) => x.id === target.cardId);
+        if (!card) return { header: null, items: [] };
+        const meta = cardKindMeta(card.kind, isZh) ?? cardKindMeta("note", isZh);
+        const locked = Boolean(card.locked);
+        const title = card.title || stripMarkdown(card.text).slice(0, 22) || meta.label;
+        const items: ContextMenuEntry[] = [
+          {
+            kind: "item",
+            id: "lock",
+            icon: locked ? "LockOpen" : "Lock",
+            label: locked ? L("Unlock card", "解锁卡片") : L("Lock card position", "锁定卡片位置"),
+            onPress: () => toggleLockCard(card.id),
+          },
+          { kind: "item", id: "edit", icon: "Pencil", label: L("Edit card", "编辑卡片"), onPress: () => editCard(card.id) },
+        ];
+        if (card.kind === "todo") {
+          items.push({
+            kind: "item",
+            id: "done",
+            icon: "CheckSquare",
+            label: card.done ? L("Mark incomplete", "标记为未完成") : L("Mark completed", "标记为已完成"),
+            onPress: () => toggleDone(card.id),
+          });
+        }
+        if (card.kind === "image") {
+          items.push({ kind: "item", id: "preview", icon: "Maximize2", label: L("View full size", "查看大图"), onPress: () => setLightboxCardId(card.id) });
+        }
+        if (card.kind === "link" && card.url) {
+          items.push({ kind: "item", id: "open-url", icon: "ExternalLink", label: L("Open link", "打开链接"), onPress: () => openUrl(card.url!) });
+        }
+        items.push({ kind: "divider", id: "div-color" });
+        items.push({
+          kind: "swatches",
+          id: "card-color",
+          activeColor: card.color ?? (card.kind === "note" ? "amber" : "default"),
+          cardKind: card.kind,
+          onPick: (col) => recolorCard(card.id, col),
+        });
+        items.push({ kind: "divider", id: "div-ops" });
+        items.push({
+          kind: "item",
+          id: "connect",
+          icon: "Link2",
+          label: L("Connect to another item", "拉出自由连线"),
+          onPress: () => {
+            clearAllSelections();
+            setConnectingFrom({ endpoint: { type: "card", id: card.id }, label: title.slice(0, 14) });
+          },
+        });
+        items.push({ kind: "item", id: "dup", icon: "Copy", label: L("Duplicate card", "复制卡片"), onPress: () => duplicateCard(card.id) });
+        if (card.size && !locked) {
+          items.push({
+            kind: "item",
+            id: "reset-size",
+            icon: "RotateCcw",
+            label: L("Reset card size", "恢复默认大小"),
+            onPress: () => resetCardSize(card.id),
+          });
+        }
+        if (card.workspaceId && !locked) {
+          items.push({
+            kind: "item",
+            id: "detach",
+            icon: "ExternalLink",
+            label: L("Detach to canvas", "移出工作区到底层画布"),
+            onPress: () => detachCard(card.id),
+          });
+        }
+        if (card.workspaceId) {
+          const wsCardCount = board.cards.filter((x) => x.workspaceId === card.workspaceId).length;
+          if (wsCardCount >= 2) {
+            items.push({
+              kind: "item",
+              id: "arrange-ws-cards",
+              icon: "ListTree",
+              label: L("Arrange workspace cards", "整理本工作区卡片列"),
+              onPress: () => tidyWorkspaceCards(card.workspaceId!),
+            });
+          }
+        }
+        items.push({ kind: "divider", id: "div-del" });
+        items.push({
+          kind: "item",
+          id: "delete",
+          icon: "Trash2",
+          label: locked ? L("Locked — unlock to delete", "已锁定（需先解锁）") : L("Delete card", "删除卡片"),
+          tone: "danger",
+          disabled: locked,
+          onPress: () => deleteCard(card.id),
+        });
+        return {
+          header: {
+            icon: meta.icon,
+            title,
+            badge: locked ? L("Locked", "已锁定") : undefined,
+          },
+          items,
+        };
+      }
+
+      if (target.kind === "agent") {
+        const reg = layout.regions.find((r) => r.workspace.id === target.workspaceId);
+        const node = reg?.nodes.find((n) => n.agent.id === target.agentId);
+        if (!reg || !node) return { header: null, items: [] };
+        const items: ContextMenuEntry[] = [
+          { kind: "item", id: "open-chat", icon: "MessageSquare", label: L("Open chat drawer", "打开对话面板"), tone: "accent", onPress: () => openAgentDrawer(node.agent.id) },
+          { kind: "item", id: "open-ws", icon: "ArrowUpRight", label: L("Open workspace", "打开所属工作区"), onPress: () => openWorkspace(reg.workspace.id) },
+        ];
+        if (!reg.workspace.archived && reg.hasPinnedAgents) {
+          items.push({ kind: "divider", id: "div-arr" });
+          items.push({
+            kind: "item",
+            id: "reset-agents",
+            icon: "LayoutGrid",
+            label: L("Auto-arrange sessions", "恢复本工作区会话自动排版"),
+            onPress: () => resetWorkspaceAgents(reg.workspace.id),
+          });
+        }
+        return {
+          header: {
+            icon: "MessageSquare",
+            title: node.agent.title ?? L("Session", "会话"),
+            badge: node.depth === 0 ? "Main" : "Sub",
+          },
+          items,
+        };
+      }
+
+      if (target.kind === "region") {
+        const reg = layout.regions.find((r) => r.workspace.id === target.workspaceId);
+        if (!reg) return { header: null, items: [] };
+        const ws = reg.workspace;
+        const items: ContextMenuEntry[] = [
+          { kind: "item", id: "open-ws", icon: "ArrowUpRight", label: L("Open workspace", "打开工作区"), tone: "accent", onPress: () => openWorkspace(ws.id) },
+        ];
+        if (!ws.archived) {
+          items.push({ kind: "item", id: "dispatch", icon: "Send", label: L("Dispatch task here", "在此工作区派发任务"), onPress: () => openDispatch(ws.id) });
+          items.push({ kind: "item", id: "add-card", icon: "Plus", label: L("Add card here", "在此工作区添加卡片"), onPress: () => openQuickAddInWorkspace(ws.id) });
+          items.push({ kind: "divider", id: "div-lock" });
+          items.push({
+            kind: "item",
+            id: "lock-ws",
+            icon: reg.locked ? "LockOpen" : "Lock",
+            label: reg.locked ? L("Unlock workspace", "解锁工作区") : L("Lock workspace position", "锁定工作区位置"),
+            onPress: () => toggleLockRegion(ws.id),
+          });
+        }
+        items.push({
+          kind: "item",
+          id: "collapse-ws",
+          icon: reg.collapsed ? "ChevronRight" : "ChevronDown",
+          label: reg.collapsed ? L("Expand workspace", "展开工作区") : L("Collapse workspace", "收起工作区"),
+          onPress: () => toggleRegion(ws.id),
+        });
+        if (!ws.archived && reg.pinned && !reg.locked) {
+          items.push({ kind: "item", id: "unpin-ws", icon: "PinOff", label: L("Unpin position", "取消固定位置"), onPress: () => unpinRegion(ws.id) });
+        }
+        if (!ws.archived && reg.customSized && !reg.locked) {
+          items.push({ kind: "item", id: "reset-ws-size", icon: "RotateCcw", label: L("Reset auto size", "恢复工作区自动尺寸"), onPress: () => resizeRegion(ws.id, null) });
+        }
+        if (!ws.archived && reg.cardCount > 0) {
+          items.push({
+            kind: "item",
+            id: "arrange-cards",
+            icon: "ListTree",
+            label: L("Arrange workspace cards", "整理本工作区卡片列"),
+            onPress: () => tidyWorkspaceCards(ws.id),
+          });
+        }
+        if (!ws.archived && reg.hasPinnedAgents) {
+          items.push({
+            kind: "item",
+            id: "arrange-sessions",
+            icon: "LayoutGrid",
+            label: L("Auto-arrange sessions", "恢复本工作区会话自动排版"),
+            onPress: () => resetWorkspaceAgents(ws.id),
+          });
+        }
+        if (!ws.archived && reg.archivedCount > 0) {
+          items.push({
+            kind: "item",
+            id: "archived-sessions",
+            icon: "Archive",
+            label: reg.showingArchived
+              ? L(`Hide archived sessions (${reg.archivedCount})`, `隐藏已归档会话 (${reg.archivedCount})`)
+              : L(`Show archived sessions (${reg.archivedCount})`, `展开已归档会话 (${reg.archivedCount})`),
+            onPress: () => toggleWorkspaceArchivedSessions(ws.id),
+          });
+        }
+        if (!ws.archived) {
+          items.push({ kind: "divider", id: "div-conn" });
+          items.push({
+            kind: "item",
+            id: "connect-ws",
+            icon: "Link2",
+            label: L("Connect from workspace", "从此工作区拉出连线"),
+            onPress: () => {
+              clearAllSelections();
+              setConnectingFrom({ endpoint: { type: "workspace", id: ws.id }, label: ws.name });
+            },
+          });
+        }
+        return {
+          header: {
+            icon: "Folder",
+            title: ws.name,
+            badge: reg.locked ? L("Locked", "已锁定") : undefined,
+          },
+          items,
+        };
+      }
+
+      if (target.kind === "section") {
+        const secLayout = layout.sections.find((s) => s.section.id === target.sectionId);
+        if (!secLayout) return { header: null, items: [] };
+        const sec = secLayout.section;
+        const locked = Boolean(sec.locked);
+        const items: ContextMenuEntry[] = [
+          { kind: "item", id: "edit-sec", icon: "Sliders", label: L("Edit section", "编辑分区"), onPress: () => editSection(sec.id) },
+          {
+            kind: "item",
+            id: "lock-sec",
+            icon: locked ? "LockOpen" : "Lock",
+            label: locked ? L("Unlock section", "解锁分区") : L("Lock section position", "锁定分区位置"),
+            onPress: () => toggleLockSection(sec.id),
+          },
+          {
+            kind: "item",
+            id: "toggle-sec",
+            icon: secLayout.collapsed ? "ChevronRight" : "ChevronDown",
+            label: secLayout.collapsed ? L("Expand section", "展开分区") : L("Collapse section", "收起分区"),
+            onPress: () => toggleSection(sec.id),
+          },
+          { kind: "divider", id: "div-dissolve" },
+          {
+            kind: "item",
+            id: "dissolve-sec",
+            icon: "Trash2",
+            label: locked ? L("Locked — unlock to dissolve", "已锁定（需先解锁）") : L("Dissolve section", "解散分区"),
+            tone: "danger",
+            disabled: locked,
+            onPress: () =>
+              update((b) => ({ ...b, sections: (b.sections ?? []).filter((s) => s.id !== sec.id) }), L("Dissolve section", "解散主题分区")),
+          },
+        ];
+        return {
+          header: {
+            icon: "Layers",
+            title: sec.title,
+            badge: locked ? L("Locked", "已锁定") : undefined,
+          },
+          items,
+        };
+      }
+
+      if (target.kind === "control") {
+        const hasMaster = Boolean(master?.agentId);
+        const items: ContextMenuEntry[] = [
+          {
+            kind: "item",
+            id: "master",
+            icon: "Compass",
+            label: hasMaster ? L("Open Master chat", "打开 Master 对话") : L("Start Master", "启动 Master"),
+            tone: "accent",
+            disabled: masterBusy,
+            onPress: () => (hasMaster ? openAgentDrawer(master!.agentId!) : onStartMaster()),
+          },
+          { kind: "item", id: "dispatch", icon: "Send", label: L("Dispatch new task", "派发新任务"), onPress: () => openDispatch() },
+          {
+            kind: "item",
+            id: "patrol",
+            icon: "Activity",
+            label: sidecarBusy ? L("Patrol running…", "正在巡检…") : L("Run Sidecar patrol", "立即执行 Sidecar 巡检"),
+            disabled: sidecarBusy,
+            onPress: onRunSidecar,
+          },
+          {
+            kind: "item",
+            id: "reports",
+            icon: "Inbox",
+            label: L("Open patrol reports", "查看巡检报告"),
+            onPress: () => {
+              closeChatDrawer();
+              setTodoOpen(false);
+              setInboxTab("sidecar");
+              setInboxOpen(true);
+            },
+          },
+        ];
+        if (layout.ctrl.pinned) {
+          items.push({
+            kind: "item",
+            id: "unpin-ctrl",
+            icon: "PinOff",
+            label: L("Unpin control zone", "取消固定控制区"),
+            onPress: () => update((b) => ({ ...b, ctrlPos: null }), L("Unpin control zone", "取消固定控制区")),
+          });
+        }
+        items.push({ kind: "divider", id: "div-set" });
+        items.push({ kind: "item", id: "proj-set", icon: "Sliders", label: L("Project settings", "当前项目编排设置"), onPress: () => setSettingsOpen(true) });
+        if (openGlobalSettings) {
+          items.push({ kind: "item", id: "global-set", icon: "ExternalLink", label: L("Global plugin settings", "打开全局插件设置"), onPress: openGlobalSettings });
+        }
+        return {
+          header: { icon: "Compass", title: L("Control Zone", "控制区"), tint: c.accent },
+          items,
+        };
+      }
+
+      if (target.kind === "archive") {
+        return {
+          header: { icon: "Archive", title: L("Archive zone", "归档区") },
+          items: [
+            {
+              kind: "item",
+              id: "toggle-archive",
+              icon: board.showArchived ? "EyeOff" : "Eye",
+              label: board.showArchived ? L("Collapse archive zone", "收起归档区") : L("Show archived workspaces", "展开归档工作区"),
+              onPress: () => update((b) => ({ ...b, showArchived: !b.showArchived })),
+            },
+          ],
+        };
+      }
+
+      // Default: Empty canvas background context menu
+      const items: ContextMenuEntry[] = [
+        { kind: "item", id: "add-note", icon: "StickyNote", label: L("New note here", "在此新建便签"), onPress: () => spawnFromDock("note", world) },
+        { kind: "item", id: "add-todo", icon: "CheckSquare", label: L("New todo here", "在此新建待办"), onPress: () => spawnFromDock("todo", world) },
+        { kind: "item", id: "add-image", icon: "Image", label: L("New image here", "在此新建图片"), onPress: () => spawnFromDock("image", world) },
+        { kind: "item", id: "add-link", icon: "Link2", label: L("New link here", "在此新建链接"), onPress: () => spawnFromDock("link", world) },
+        { kind: "item", id: "add-file", icon: "FileText", label: L("New file card here", "在此新建文件卡片"), onPress: () => spawnFromDock("file", world) },
+        { kind: "divider", id: "div-struct" },
+        { kind: "item", id: "add-ws", icon: "FolderPlus", label: L("New workspace here", "在此新建工作区"), onPress: () => spawnFromDock("workspace", world) },
+        { kind: "item", id: "add-sec", icon: "Layers", label: L("New topic section here", "在此新建主题分区"), onPress: () => spawnFromDock("section", world) },
+        { kind: "item", id: "dispatch", icon: "Send", label: L("Dispatch new task", "派发新任务"), onPress: () => openDispatch() },
+        { kind: "divider", id: "div-view" },
+        { kind: "item", id: "fit", icon: "Maximize2", label: L("Fit to view", "适配全部视野"), hint: "0", onPress: () => viewport.current?.fit(layout.bounds) },
+        { kind: "item", id: "zoom-100", icon: "RotateCcw", label: L("Reset zoom (100%)", "重置缩放 100%"), hint: "⌘1", onPress: () => viewport.current?.zoomTo(1) },
+        { kind: "item", id: "tidy", icon: "LayoutGrid", label: L("Tidy unlocked items", "整理全部未锁定项"), onPress: tidyAll },
+      ];
+      if (state.undoLabel) {
+        items.push({
+          kind: "item",
+          id: "undo",
+          icon: "Undo2",
+          label: L(`Undo: ${state.undoLabel}`, `撤销：${state.undoLabel}`),
+          hint: "⌘Z",
+          onPress: undo,
+        });
+      }
+      items.push({ kind: "divider", id: "div-settings" });
+      items.push({ kind: "item", id: "proj-settings", icon: "Sliders", label: L("Project settings", "当前项目编排设置"), onPress: () => setSettingsOpen(true) });
+      if (openGlobalSettings) {
+        items.push({ kind: "item", id: "global-settings", icon: "ExternalLink", label: L("Global plugin settings", "打开全局插件设置"), tone: "accent", onPress: openGlobalSettings });
+      }
+      return {
+        header: { icon: "LayoutDashboard", title: snapshot.project?.name ?? L("Canvas", "画布") },
+        items,
+      };
+    };
+
+    const activeContextMenu = contextMenu ? buildContextMenu() : null;
+
     return (
       <View style={{ flex: 1, backgroundColor: c.surface0, overflow: "hidden" }}>
         {/* Compact Focus Mode (wireframes v0.4 §02b) */}
@@ -1464,12 +2134,15 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 onZoomLevel={setZoom}
                 onScale={setScale}
                 onViewChange={onViewChange}
+                onContextMenu={onViewportContextMenu}
                 onMarqueeSelect={onMarqueeSelect}
                 imageDropEnabled={canCanvasImageDrop}
                 onImageDrop={placeDroppedImages}
                 onBackgroundTap={() => {
                   clearAllSelections();
                   setOrganizeOpen(false);
+                  setSettingsMenuOpen(false);
+                  setContextMenu(null);
                   setInboxOpen(false);
                   hoverPreviewRef.current?.closePreview();
                 }}
@@ -1492,6 +2165,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     theme={theme}
                     zoom={zoom}
                     onToggle={toggleSection}
+                    onToggleLock={toggleLockSection}
                     onEdit={editSection}
                     onDrop={onDrop}
                   />
@@ -1541,7 +2215,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     }}
                     onDrop={onDrop}
                     onToggle={toggleRegion}
+                    onToggleLock={toggleLockRegion}
                     onUnpin={unpinRegion}
+                    onResize={resizeRegion}
                     onQuickAddCard={(wsId) => openQuickAddInWorkspace(wsId)}
                     onQuickDispatch={(wsId) => openDispatch(wsId)}
                     onStartConnect={(endpoint, label) => {
@@ -1593,7 +2269,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     onPreviewImage={(id) => setLightboxCardId(id)}
                     onInlineSave={inlineSaveCard}
                     onResize={resizeCard}
+                    onResetSize={resetCardSize}
                     onToggleDone={toggleDone}
+                    onToggleLock={toggleLockCard}
                     onOpenUrl={openUrl}
                     onRecolor={recolorCard}
                     onStartConnect={(endpoint, label) => {
@@ -1603,6 +2281,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     onDuplicate={duplicateCard}
                     onDetach={detachCard}
                     onDelete={deleteCard}
+                    onContextMenu={onCardContextMenu}
                   />
                 ))}
 
@@ -1633,6 +2312,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     setInboxOpen(true);
                   }}
                   onJumpNeeds={jumpToNeeds}
+                  onContextMenu={onControlContextMenu}
                 />
               </Viewport>
             ) : (
@@ -1678,6 +2358,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 setTodoOpen((v) => !v);
                 setInboxOpen(false);
                 setOrganizeOpen(false);
+                setSettingsMenuOpen(false);
+                setContextMenu(null);
                 closeChatDrawer();
               }}
               inboxUnread={inboxUnread}
@@ -1686,16 +2368,31 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 setInboxOpen((v) => !v);
                 setTodoOpen(false);
                 setOrganizeOpen(false);
+                setSettingsMenuOpen(false);
+                setContextMenu(null);
                 closeChatDrawer();
               }}
               organizeOpen={organizeOpen}
               onToggleOrganize={() => {
                 setOrganizeOpen((v) => !v);
+                setSettingsMenuOpen(false);
+                setContextMenu(null);
                 setInboxOpen(false);
                 setTodoOpen(false);
               }}
-              onOpenSearch={() => setSearchOpen(true)}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSearch={() => {
+                setSettingsMenuOpen(false);
+                setContextMenu(null);
+                setSearchOpen(true);
+              }}
+              settingsMenuOpen={settingsMenuOpen}
+              onOpenSettings={() => {
+                setContextMenu(null);
+                setOrganizeOpen(false);
+                setInboxOpen(false);
+                setTodoOpen(false);
+                setSettingsMenuOpen((v) => !v);
+              }}
               onDockDrop={onDockDrop}
               onDockTap={onDockTap}
               saving={state.saving}
@@ -1743,6 +2440,33 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                 onOpenImport={() => setWizardOpen(true)}
                 onMasterOrganize={onMasterOrganize}
                 onRequestReset={() => setDialog({ kind: "reset" })}
+              />
+            ) : null}
+
+            {/* Top-right Settings quick menu (desktop): 1-click Global Settings jump + Project overrides + Language */}
+            {!hostLayout.compact ? (
+              <SettingsMenu
+                theme={theme}
+                open={settingsMenuOpen}
+                projectName={snapshot.project?.name ?? L("Project", "项目")}
+                language={uiLanguage}
+                onChangeLanguage={(nextLang) => void setUiLanguage(nextLang)}
+                onClose={() => setSettingsMenuOpen(false)}
+                onOpenGlobalSettings={openGlobalSettings}
+                onOpenProjectSettings={() => setSettingsOpen(true)}
+              />
+            ) : null}
+
+            {/* Right-click canvas context menu */}
+            {contextMenu && activeContextMenu ? (
+              <CanvasContextMenu
+                theme={theme}
+                open={Boolean(contextMenu)}
+                anchor={contextMenu.screen}
+                viewportSize={viewport.current?.viewportSize() ?? { w: 1200, h: 800 }}
+                header={activeContextMenu.header}
+                items={activeContextMenu.items}
+                onClose={() => setContextMenu(null)}
               />
             ) : null}
 
@@ -1940,6 +2664,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
           projectName={snapshot.project?.name ?? L("Project", "项目")}
           onClose={() => setSettingsOpen(false)}
           onChanged={refreshOrchestration}
+          onOpenGlobalSettings={openGlobalSettings}
         />
 
         {/* Import Wizard */}
@@ -2095,8 +2820,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
             ) : dialog.kind === "reset" ? (
               <Text style={{ color: c.foreground, fontSize: 13, lineHeight: 19 }}>
                 {L(
-                  "Unpin all workspaces, topic sections, and the Control Zone, restoring automatic band layout. All card contents and assignments stay intact, and this can be undone.",
-                  "取消所有工作区、主题分区与控制区的固定位置，全部恢复自动分带排列。所有卡片内容与归属保持不变，操作可撤销。",
+                  "Unlock and unpin all workspaces, topic sections, and the Control Zone, restoring automatic band layout. All card contents and assignments stay intact, and this can be undone.",
+                  "解锁并取消所有工作区、主题分区与控制区的固定位置，全部恢复自动分带排列。所有卡片内容与归属保持不变，操作可撤销。",
                 )}
               </Text>
             ) : null}
@@ -2107,7 +2832,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   <ActionButton
                     theme={theme}
                     danger
-                    label={L("Delete", "删除")}
+                    disabled={dialog.locked}
+                    label={dialog.locked ? L("Locked", "已锁定") : L("Delete", "删除")}
                     onPress={() => {
                       deleteCard(dialog.cardId!);
                       setDialog({ kind: "none" });
@@ -2120,7 +2846,8 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                   <ActionButton
                     theme={theme}
                     danger
-                    label={L("Dissolve section", "解散分区")}
+                    disabled={dialog.locked}
+                    label={dialog.locked ? L("Locked", "已锁定") : L("Dissolve section", "解散分区")}
                     onPress={() => {
                       const removeId = dialog.sectionId!;
                       update((b) => ({ ...b, sections: (b.sections ?? []).filter((s) => s.id !== removeId) }), L("Dissolve section", "解散主题分区"));
@@ -2187,6 +2914,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                                 : x.size,
                               color: dialog.color,
                               done: dialog.done,
+                              locked: dialog.locked,
                               updatedAt: now,
                             };
                           }),
@@ -2210,6 +2938,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                             : null,
                         color: dialog.color,
                         done: dialog.done,
+                        locked: dialog.locked || undefined,
                         workspaceId: dialog.target.workspaceId,
                         agentId: null,
                         pos: dialog.target.pos,
@@ -2242,12 +2971,20 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                     const pickedSet = new Set(dialog.workspaceIds);
                     if (dialog.sectionId) {
                       const id = dialog.sectionId;
+                      const placed = layoutRef.current?.sections.find((s) => s.section.id === id);
                       update(
                         (b) => ({
                           ...b,
                           sections: (b.sections ?? []).map((s) =>
                             s.id === id
-                              ? { ...s, title, color: dialog.color, workspaceIds: dialog.workspaceIds }
+                              ? {
+                                  ...s,
+                                  title,
+                                  color: dialog.color,
+                                  workspaceIds: dialog.workspaceIds,
+                                  locked: dialog.locked,
+                                  pos: dialog.locked ? (s.pos ?? (placed ? clampWorldPoint({ x: placed.rect.x, y: placed.rect.y }) : null)) : s.pos,
+                                }
                               : { ...s, workspaceIds: s.workspaceIds.filter((wid) => !pickedSet.has(wid)) },
                           ),
                         }),
@@ -2261,6 +2998,7 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                         workspaceIds: dialog.workspaceIds,
                         collapsed: false,
                         pos: dialog.pos,
+                        ...(dialog.locked ? { locked: true } : {}),
                       };
                       update(
                         (b) => ({
@@ -2299,9 +3037,9 @@ export function createBoardScreen(openScreen: (input: PluginOpenScreenInput) => 
                       (b) => ({
                         ...b,
                         ctrlPos: null,
-                        regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null }])),
+                        regions: Object.fromEntries(Object.entries(b.regions).map(([id, r]) => [id, { ...r, pos: null, locked: false, size: null }])),
                         agentPos: {},
-                        sections: b.sections?.map((s) => ({ ...s, pos: null })),
+                        sections: b.sections?.map((s) => ({ ...s, pos: null, locked: false })),
                       }),
                       L("Reset layout", "重置布局"),
                     );
@@ -2806,6 +3544,31 @@ function CardDialogBody({
         </Pressable>
       ) : null}
 
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: dialog.locked }}
+        onPress={() => onChange({ ...dialog, locked: !dialog.locked })}
+        style={[{ flexDirection: "row", gap: 8, alignItems: "center" }, webCursor("pointer")]}
+      >
+        <View
+          style={{
+            width: 17,
+            height: 17,
+            borderRadius: 5,
+            borderWidth: 1.5,
+            borderColor: dialog.locked ? c.accent : c.foregroundMuted,
+            backgroundColor: dialog.locked ? c.accent : "transparent",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {dialog.locked ? <Icon name="Lock" size={10} color={c.accentForeground} /> : null}
+        </View>
+        <Text style={{ color: c.foreground, fontSize: 13 }}>
+          {L("Lock card position (prevent dragging & resizing)", "锁定卡片位置（禁止拖动与调整大小）")}
+        </Text>
+      </Pressable>
+
       <Field theme={theme} label={L("Card color", "卡片配色")}>
         <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           {CARD_COLORS.map((col) => {
@@ -2961,6 +3724,30 @@ function SectionDialogBody({
           )}
         </ScrollView>
       </Field>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityState={{ checked: dialog.locked }}
+        onPress={() => onChange({ ...dialog, locked: !dialog.locked })}
+        style={[{ flexDirection: "row", gap: 8, alignItems: "center" }, webCursor("pointer")]}
+      >
+        <View
+          style={{
+            width: 17,
+            height: 17,
+            borderRadius: 5,
+            borderWidth: 1.5,
+            borderColor: dialog.locked ? c.accent : c.foregroundMuted,
+            backgroundColor: dialog.locked ? c.accent : "transparent",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {dialog.locked ? <Icon name="Lock" size={10} color={c.accentForeground} /> : null}
+        </View>
+        <Text style={{ color: c.foreground, fontSize: 13 }}>
+          {L("Lock section position (prevent dragging & dissolving)", "锁定分区位置（禁止拖动与解散）")}
+        </Text>
+      </Pressable>
     </View>
   );
 }

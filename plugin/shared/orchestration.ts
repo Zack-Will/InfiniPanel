@@ -167,8 +167,14 @@ export const DEFAULT_SIDECAR_CONFIG: SidecarConfig = SidecarConfigSchema.parse({
  * `useSettings(orchestrationSettings)` or `settingsRpc(ORCHESTRATION_SETTINGS_ID)`.
  * A missing settings file parses to the defaults.
  */
+export const UI_LANGUAGES = ["auto", "zh-CN", "en"] as const;
+export const UiLanguageSchema = z.enum(UI_LANGUAGES);
+export type UiLanguage = z.infer<typeof UiLanguageSchema>;
+
 export const ORCHESTRATION_SETTINGS_ID = "orchestration";
 export const OrchestrationSettingsSchema = z.object({
+  /** Plugin UI language override: follow Paseo host locale ("auto"), Simplified Chinese ("zh-CN"), or English ("en"). */
+  language: UiLanguageSchema.default("auto"),
   /** Global default permission level for Master agents. */
   masterLevel: z.enum(LEVELS).default(DEFAULT_MASTER_LEVEL),
   /** Per-project override, keyed by project id (`prj_…`). Kept for v1 compatibility. */

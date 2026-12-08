@@ -16,6 +16,7 @@ import { NoteMarkdown } from "./note-markdown";
 import { bucketLabel, cardKindMeta, swatchLabel, useLang } from "./i18n";
 import {
   G,
+  WORKSPACE_CARD_SIZE,
   agentSubtreeIds,
   workspaceTone,
   type ArchiveLayout,
@@ -30,7 +31,7 @@ import {
 } from "./layout";
 import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useDraggable, useRegionDragOffset, type ZoomLevel } from "./viewport";
-import { attachWebHover, webBottomFade, webCursor, webGlass, webNoDrag, webShadow, webTransition } from "./web";
+import { attachWebContextMenu, attachWebHover, webBottomFade, webCursor, webGlass, webNoDrag, webShadow, webTransition } from "./web";
 
 export { Dot } from "./agent-card";
 
@@ -58,6 +59,7 @@ function IconAction({
   label,
   onPress,
   tint,
+  active,
   size = 14,
 }: {
   theme: PluginTheme;
@@ -65,6 +67,7 @@ function IconAction({
   label: string;
   onPress(): void;
   tint?: string;
+  active?: boolean;
   size?: number;
 }) {
   const c = theme.colors;
@@ -86,7 +89,15 @@ function IconAction({
             borderRadius: 7,
             alignItems: "center",
             justifyContent: "center",
-            backgroundColor: hovered ? withAlpha(c.foreground, 0.08) : "transparent",
+            borderWidth: active ? 1 : 0,
+            borderColor: active ? withAlpha(c.foreground, 0.18) : "transparent",
+            backgroundColor: active
+              ? hovered
+                ? withAlpha(c.foreground, 0.15)
+                : withAlpha(c.foreground, 0.09)
+              : hovered
+                ? withAlpha(c.foreground, 0.08)
+                : "transparent",
           },
           webCursor("pointer"),
         ];
@@ -350,6 +361,7 @@ export const SectionView = memo(function SectionView({
   theme,
   zoom,
   onToggle,
+  onToggleLock,
   onEdit,
   onDrop,
 }: {
@@ -357,19 +369,23 @@ export const SectionView = memo(function SectionView({
   theme: PluginTheme;
   zoom: ZoomLevel;
   onToggle(sectionId: string): void;
+  onToggleLock?(sectionId: string): void;
   onEdit(sectionId: string): void;
   onDrop(key: string, delta: Point): void;
 }) {
   const c = theme.colors;
   const { L } = useLang();
   const { section, rect } = layout;
+  const isLocked = Boolean(section.locked);
   const swatch = cardSwatch(theme, section.color ?? "default");
   const alert = Boolean(layout.tones.need || layout.tones.fail);
   const borderColor = alert ? c.statusWarning : section.color && section.color !== "default" ? swatch.border : withAlpha(c.foregroundMuted, 0.55);
   const drag = useDraggable({
-    enabled: true,
+    enabled: !isLocked,
     onTap: () => onToggle(section.id),
-    onDrop: (d) => onDrop(`sec:${section.id}`, d),
+    onDrop: (d) => {
+      if (!isLocked) onDrop(`sec:${section.id}`, d);
+    },
   });
   const far = zoom === "far";
 
@@ -386,7 +402,7 @@ export const SectionView = memo(function SectionView({
             height: rect.h,
             borderRadius: rect.h / 2,
             borderWidth: alert ? 2 : 1.5,
-            borderStyle: "dashed",
+            borderStyle: isLocked ? "solid" : "dashed",
             borderColor,
             backgroundColor: withAlpha(swatch.bg, 0.9),
             flexDirection: "row",
@@ -397,7 +413,7 @@ export const SectionView = memo(function SectionView({
             transform: drag.offset.getTranslateTransform(),
           },
           webShadow("sm"),
-          webCursor(drag.dragging ? "grabbing" : "grab"),
+          webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab"),
         ]}
       >
         <Icon name="Layers" size={far ? 18 : 14} color={alert ? c.statusWarning : swatch.strip} />
@@ -419,6 +435,16 @@ export const SectionView = memo(function SectionView({
           </>
         ) : null}
         <View style={{ flex: 1 }} />
+        {onToggleLock ? (
+          <IconAction
+            theme={theme}
+            icon={isLocked ? "Lock" : "LockOpen"}
+            label={isLocked ? L("Unlock section", "解锁分区") : L("Lock section position", "锁定分区位置")}
+            onPress={() => onToggleLock(section.id)}
+            tint={isLocked ? c.foreground : undefined}
+            active={isLocked}
+          />
+        ) : null}
         <IconAction theme={theme} icon="Sliders" label={L("Edit section", "编辑分区")} onPress={() => onEdit(section.id)} />
       </Animated.View>
     );
@@ -435,7 +461,7 @@ export const SectionView = memo(function SectionView({
         height: rect.h,
         borderRadius: 24,
         borderWidth: 1.5,
-        borderStyle: "dashed",
+        borderStyle: isLocked ? "solid" : "dashed",
         borderColor,
         backgroundColor: withAlpha(swatch.bg, 0.35),
         zIndex: drag.dragging ? 15 : 0,
@@ -459,11 +485,22 @@ export const SectionView = memo(function SectionView({
           backgroundColor: c.surface0,
         }}
       >
-        <View {...drag.panHandlers} style={[{ flexDirection: "row", alignItems: "center", gap: 6 }, webCursor("grab")]}>
+        <View {...drag.panHandlers} style={[{ flexDirection: "row", alignItems: "center", gap: 6 }, webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}>
           <Icon name="Layers" size={far ? 18 : 13} color={swatch.strip} />
           <Text style={{ color: c.foreground, fontWeight: "600", fontSize: far ? 22 : 13 }}>{section.title}</Text>
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{layout.memberCount}</Text>
         </View>
+        {onToggleLock ? (
+          <IconAction
+            theme={theme}
+            icon={isLocked ? "Lock" : "LockOpen"}
+            label={isLocked ? L("Unlock section", "解锁分区") : L("Lock section position", "锁定分区位置")}
+            onPress={() => onToggleLock(section.id)}
+            tint={isLocked ? c.foreground : undefined}
+            active={isLocked}
+            size={13}
+          />
+        ) : null}
         <IconAction theme={theme} icon="ChevronDown" label={L("Collapse section", "收起分区")} onPress={() => onToggle(section.id)} size={13} />
         <IconAction theme={theme} icon="Sliders" label={L("Edit section", "编辑分区")} onPress={() => onEdit(section.id)} size={13} />
       </View>
@@ -494,7 +531,9 @@ export const RegionView = memo(function RegionView({
   onSelect,
   onDrop,
   onToggle,
+  onToggleLock,
   onUnpin,
+  onResize,
   onQuickAddCard,
   onQuickDispatch,
   onStartConnect,
@@ -521,7 +560,9 @@ export const RegionView = memo(function RegionView({
   onSelect(workspaceId: string): void;
   onDrop(key: string, delta: Point): void;
   onToggle(workspaceId: string): void;
+  onToggleLock?(workspaceId: string): void;
   onUnpin(workspaceId: string): void;
+  onResize?(workspaceId: string, size: { w: number; h: number } | null): void;
   onQuickAddCard(workspaceId: string): void;
   onQuickDispatch(workspaceId: string): void;
   onStartConnect?(from: ConnectorEndpoint, label: string): void;
@@ -543,6 +584,7 @@ export const RegionView = memo(function RegionView({
   const subtreeOffset = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const [draggingSubtree, setDraggingSubtree] = useState<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
   const draggingSubtreeRef = useRef<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
+  const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
 
   const handleAgentDragChange = (agentId: string, active: boolean) => {
     if (active) {
@@ -570,8 +612,9 @@ export const RegionView = memo(function RegionView({
     }
   };
 
+  const isLocked = region.locked;
   const drag = useDraggable({
-    enabled: !ws.archived && !connectingMode,
+    enabled: !ws.archived && !connectingMode && !isLocked,
     sharedOffset,
     onTap: () => {
       if (connectingMode) onSelect(ws.id);
@@ -579,7 +622,9 @@ export const RegionView = memo(function RegionView({
       else if (region.collapsed) onToggle(ws.id);
       else onSelect(ws.id);
     },
-    onDrop: (delta) => onDrop(region.key, delta),
+    onDrop: (delta) => {
+      if (!isLocked) onDrop(region.key, delta);
+    },
   });
   const r = region.rect;
   const far = zoom === "far";
@@ -609,7 +654,7 @@ export const RegionView = memo(function RegionView({
             height: r.h,
             borderRadius: r.h / 2,
             borderWidth: alert || selected ? 2 : 1.5,
-            borderStyle: "dashed",
+            borderStyle: isLocked ? "solid" : "dashed",
             borderColor: border,
             backgroundColor: c.surface1,
             flexDirection: "row",
@@ -624,7 +669,7 @@ export const RegionView = memo(function RegionView({
           webShadow("sm"),
         ]}
       >
-        <View {...drag.panHandlers} style={[{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, height: "100%" }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
+        <View {...drag.panHandlers} style={[{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, height: "100%" }, webCursor(ws.archived || isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}>
           <Dot theme={theme} tone={tone} />
           <Text numberOfLines={1} style={{ color: c.foreground, fontWeight: "600", fontSize: far ? 22 : 14, maxWidth: 230 }}>
             {ws.name}
@@ -642,7 +687,17 @@ export const RegionView = memo(function RegionView({
         </View>
         {!far ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-            {region.pinned ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} /> : null}
+            {!ws.archived && onToggleLock ? (
+              <IconAction
+                theme={theme}
+                icon={isLocked ? "Lock" : "LockOpen"}
+                label={isLocked ? L("Unlock workspace", "解锁工作区") : L("Lock workspace position", "锁定工作区位置")}
+                onPress={() => onToggleLock(ws.id)}
+                tint={isLocked ? c.foreground : undefined}
+                active={isLocked}
+              />
+            ) : null}
+            {region.pinned && !isLocked ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} /> : null}
             <IconAction theme={theme} icon="ChevronRight" label={L("Expand workspace", "展开工作区")} onPress={() => onToggle(ws.id)} />
             <IconAction theme={theme} icon="ArrowUpRight" label={L("Open workspace", "打开工作区")} onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
           </View>
@@ -663,7 +718,7 @@ export const RegionView = memo(function RegionView({
           height: r.h,
           borderRadius: 20,
           borderWidth: isDropHighlight ? 2.5 : alert || selected ? 2 : 1.5,
-          borderStyle: "dashed",
+          borderStyle: isDropHighlight ? "dashed" : isLocked ? "solid" : "dashed",
           borderColor: border,
           backgroundColor:
             dropTarget === "attach"
@@ -742,7 +797,7 @@ export const RegionView = memo(function RegionView({
       >
         <View
           {...drag.panHandlers}
-          style={[{ flex: 1, height: "100%", flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }, webCursor(ws.archived ? "default" : drag.dragging ? "grabbing" : "grab")]}
+          style={[{ flex: 1, height: "100%", flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }, webCursor(ws.archived || isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}
         >
           <Dot theme={theme} tone={tone} size={far ? 14 : 9} />
           <Text numberOfLines={1} style={{ color: c.foreground, fontWeight: "600", fontSize: far ? 26 : 14.5, flexShrink: 1 }}>
@@ -755,7 +810,7 @@ export const RegionView = memo(function RegionView({
                   {ws.kind === "worktree" ? "worktree" : bucketLabel(ws.status, isZh)}
                 </Text>
               </View>
-              {region.pinned ? <Icon name="Pin" size={12} color={c.accent} /> : null}
+              {region.pinned && !isLocked ? <Icon name="Pin" size={12} color={c.accent} /> : null}
             </>
           ) : null}
         </View>
@@ -780,7 +835,17 @@ export const RegionView = memo(function RegionView({
                 tint={c.accent}
               />
             ) : null}
-            {region.pinned && !ws.archived ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
+            {region.pinned && !ws.archived && !isLocked ? <IconAction theme={theme} icon="PinOff" label={L("Unpin position", "取消固定位置")} onPress={() => onUnpin(ws.id)} tint={c.accent} /> : null}
+            {!ws.archived && onToggleLock ? (
+              <IconAction
+                theme={theme}
+                icon={isLocked ? "Lock" : "LockOpen"}
+                label={isLocked ? L("Unlock workspace", "解锁工作区") : L("Lock workspace position", "锁定工作区位置")}
+                onPress={() => onToggleLock(ws.id)}
+                tint={isLocked ? c.foreground : undefined}
+                active={isLocked}
+              />
+            ) : null}
             <IconAction theme={theme} icon="ChevronDown" label={L("Collapse workspace", "收起工作区")} onPress={() => onToggle(ws.id)} />
             <IconAction theme={theme} icon="ArrowUpRight" label={L("Open workspace", "打开工作区")} onPress={() => onOpenWorkspace(ws.id)} tint={c.accent} />
           </View>
@@ -828,6 +893,20 @@ export const RegionView = memo(function RegionView({
         );
       })}
 
+      {region.cardDividerX !== null ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: region.cardDividerX,
+            top: G.regionHeader + G.regionPad,
+            bottom: G.regionFooter + G.regionPad,
+            width: 1,
+            backgroundColor: withAlpha(c.border, 0.55),
+          }}
+        />
+      ) : null}
+
       {region.nodes.length === 0 && region.cardCount === 0 && !far ? (
         <View style={{ position: "absolute", left: 16, right: 16, top: G.regionHeader + 14, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
           <Text style={{ color: c.foregroundMuted, fontSize: 12, flex: 1 }}>
@@ -856,7 +935,8 @@ export const RegionView = memo(function RegionView({
             right: 0,
             bottom: 0,
             height: G.regionFooter,
-            paddingHorizontal: 16,
+            paddingLeft: 16,
+            paddingRight: !ws.archived && !isLocked && onResize ? 28 : 16,
             borderTopWidth: 1,
             borderTopColor: withAlpha(c.border, 0.45),
             flexDirection: "row",
@@ -947,6 +1027,72 @@ export const RegionView = memo(function RegionView({
           ) : null}
         </View>
       ) : null}
+
+      {/* Live dashed resize outline & column hint while dragging the workspace corner handle */}
+      {previewSize ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: -1.5,
+            top: -1.5,
+            width: previewSize.w,
+            height: previewSize.h,
+            borderRadius: 20,
+            borderWidth: 2,
+            borderStyle: "dashed",
+            borderColor: c.accent,
+            backgroundColor: withAlpha(c.accent, 0.05),
+            zIndex: 41,
+          }}
+        >
+          <View
+            style={[
+              {
+                position: "absolute",
+                right: 12,
+                bottom: 10,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+                borderRadius: 999,
+                backgroundColor: c.accent,
+              },
+              webShadow("sm"),
+            ]}
+          >
+            <Text style={{ color: c.accentForeground, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+              {(() => {
+                const cardReserve = region.cardCount > 0 ? WORKSPACE_CARD_SIZE.w + 28 : 0;
+                const availW = Math.max(G.mainW, previewSize.w - G.regionPad * 2 - cardReserve);
+                const cols = Math.max(1, Math.floor((availW + G.treeGap) / (G.mainW + G.treeGap)));
+                return L(`${cols} col · ${previewSize.w}×${previewSize.h}`, `${cols} 列 · ${previewSize.w}×${previewSize.h}`);
+              })()}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Manual workspace frame resize handle (hidden when archived, locked, or connecting) */}
+      {!ws.archived && !isLocked && !connectingMode && onResize ? (
+        <CardResizeHandle
+          theme={theme}
+          width={r.w}
+          height={r.h}
+          minWidth={G.regionMinW}
+          minHeight={140}
+          maxWidth={2600}
+          maxHeight={2200}
+          large={far}
+          subtle={!selected && !previewSize}
+          label={L(
+            "Drag to resize workspace (double-click to reset auto size)",
+            "拖动调整工作区宽/高（双击恢复自动尺寸）",
+          )}
+          onPreview={setPreviewSize}
+          onCommit={(size) => onResize(ws.id, size)}
+          onDoubleClick={region.customSized ? () => onResize(ws.id, null) : undefined}
+        />
+      ) : null}
     </Animated.View>
   );
 });
@@ -961,6 +1107,7 @@ function ImageCardBody({
   height,
   far,
   dragging,
+  locked,
   panHandlers,
 }: {
   projectId: string;
@@ -970,6 +1117,7 @@ function ImageCardBody({
   height: number;
   far: boolean;
   dragging: boolean;
+  locked: boolean;
   panHandlers: object;
 }) {
   const c = theme.colors;
@@ -990,7 +1138,7 @@ function ImageCardBody({
     : Math.max(100, height - IMAGE_CARD_CHROME_H - captionH);
 
   return (
-    <View {...panHandlers} style={[{ gap: 5 }, webCursor(dragging ? "grabbing" : "grab")]}>
+    <View {...panHandlers} style={[{ gap: 5 }, webCursor(locked ? "default" : dragging ? "grabbing" : "grab")]}>
       <View
         style={{
           width: "100%",
@@ -1051,13 +1199,16 @@ export const CardView = memo(function CardView({
   onPreviewImage,
   onInlineSave,
   onResize,
+  onResetSize,
   onToggleDone,
+  onToggleLock,
   onOpenUrl,
   onRecolor,
   onStartConnect,
   onDuplicate,
   onDetach,
   onDelete,
+  onContextMenu,
 }: {
   projectId: string;
   layout: CardLayout;
@@ -1076,13 +1227,16 @@ export const CardView = memo(function CardView({
   onPreviewImage?(cardId: string): void;
   onInlineSave(cardId: string, text: string): void;
   onResize(cardId: string, size: { w: number; h: number }): void;
+  onResetSize?(cardId: string): void;
   onToggleDone(cardId: string): void;
+  onToggleLock?(cardId: string): void;
   onOpenUrl(url: string): void;
   onRecolor(cardId: string, color: CardColor): void;
   onStartConnect(from: ConnectorEndpoint, label: string): void;
   onDuplicate(cardId: string): void;
   onDetach(cardId: string): void;
   onDelete(cardId: string): void;
+  onContextMenu?(cardId: string, clientX: number, clientY: number): void;
 }) {
   const c = theme.colors;
   const { isZh, L } = useLang();
@@ -1095,12 +1249,23 @@ export const CardView = memo(function CardView({
   const [hovered, setHovered] = useState(false);
   const [contentHeight, setContentHeight] = useState(0);
   const cardShellRef = useRef<View | null>(null);
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
   const lastTap = useRef(0);
 
   useEffect(() => attachWebHover(cardShellRef.current, setHovered), []);
+  useEffect(() => {
+    if (!onContextMenuRef.current) return;
+    return attachWebContextMenu(
+      cardShellRef.current,
+      ({ clientX, clientY }) => onContextMenuRef.current?.(card.id, clientX, clientY),
+      { stopPropagation: true },
+    );
+  }, [card.id]);
 
   const canInline = card.kind === "note" || card.kind === "todo";
   const isImage = card.kind === "image";
+  const isLocked = Boolean(card.locked);
   const startInline = () => {
     if (isImage) {
       if (onPreviewImage) onPreviewImage(card.id);
@@ -1121,7 +1286,7 @@ export const CardView = memo(function CardView({
   };
 
   const drag = useDraggable({
-    enabled: !inlineEditing && !connectingMode,
+    enabled: !inlineEditing && !connectingMode && !isLocked,
     onTap: () => {
       if (connectingMode) {
         onSelect(card.id);
@@ -1137,14 +1302,17 @@ export const CardView = memo(function CardView({
         onSelect(card.id);
       }
     },
-    onDragMove: (d) => onDragMove?.(card.id, d),
+    onDragMove: (d) => {
+      if (!isLocked) onDragMove?.(card.id, d);
+    },
     onDragChange: (active) => {
+      if (isLocked) return;
       if (active) onDragMove?.(card.id, { x: 0, y: 0 });
       else onDragEnd?.(card.id);
     },
     onDrop: (d) => {
       onDragEnd?.(card.id);
-      onDrop(key, d);
+      if (!isLocked) onDrop(key, d);
     },
   });
 
@@ -1274,6 +1442,17 @@ export const CardView = memo(function CardView({
             );
           })}
           <View style={{ width: 1, height: 14, backgroundColor: c.border, marginHorizontal: 2 }} />
+          {onToggleLock ? (
+            <IconAction
+              theme={theme}
+              icon={isLocked ? "Lock" : "LockOpen"}
+              label={isLocked ? L("Unlock card", "解锁卡片") : L("Lock card position", "锁定卡片")}
+              onPress={() => onToggleLock(card.id)}
+              tint={isLocked ? c.foreground : undefined}
+              active={isLocked}
+              size={13}
+            />
+          ) : null}
           {isImage && onPreviewImage ? (
             <IconAction theme={theme} icon="Maximize2" label={L("View full size", "查看大图")} onPress={() => onPreviewImage(card.id)} size={13} />
           ) : null}
@@ -1291,12 +1470,16 @@ export const CardView = memo(function CardView({
             size={13}
           />
           <IconAction theme={theme} icon="Copy" label={L("Duplicate card", "复制卡片")} onPress={() => onDuplicate(card.id)} size={13} />
-          {card.workspaceId ? <IconAction theme={theme} icon="ExternalLink" label={L("Detach to free card", "移出工作区变为自由卡片")} onPress={() => onDetach(card.id)} size={13} /> : null}
-          <IconAction theme={theme} icon="Trash2" label={L("Delete card", "删除卡片")} onPress={() => onDelete(card.id)} tint={c.statusDanger} size={13} />
+          {card.workspaceId && !isLocked ? (
+            <IconAction theme={theme} icon="ExternalLink" label={L("Detach to free card", "移出工作区变为自由卡片")} onPress={() => onDetach(card.id)} size={13} />
+          ) : null}
+          {!isLocked ? (
+            <IconAction theme={theme} icon="Trash2" label={L("Delete card", "删除卡片")} onPress={() => onDelete(card.id)} tint={c.statusDanger} size={13} />
+          ) : null}
         </View>
       ) : null}
 
-      {/* Rounded clipping shell: fades tall workspace-anchored cards above the footer divider and expands on hover */}
+      {/* Rounded clipping shell: dashed border when unlocked (draggable), solid border when locked */}
       <View
         ref={cardShellRef}
         style={[
@@ -1305,8 +1488,8 @@ export const CardView = memo(function CardView({
             minHeight: displayH,
             maxHeight: shellMaxHeight,
             borderRadius: 12,
-            borderWidth: isHighlighted || connectingMode ? 2 : 1,
-            borderStyle: connectingMode ? "dashed" : "solid",
+            borderWidth: isHighlighted || connectingMode ? 2 : 1.5,
+            borderStyle: connectingMode ? "dashed" : isLocked ? "solid" : "dashed",
             borderColor: connectingMode
               ? c.accent
               : isHighlighted
@@ -1320,7 +1503,7 @@ export const CardView = memo(function CardView({
             overflow: "hidden",
           },
           webShadow(drag.dragging || (hovered && overflows) ? "lg" : isHighlighted ? "md" : "sm"),
-          overflows ? webTransition("max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease") : null,
+          overflows ? webTransition("max-height 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 180ms ease") : webTransition("border-color 140ms ease"),
         ]}
       >
         {/* Natural-flow content wrapper measured independently so clip maxHeight never causes layout flicker */}
@@ -1337,7 +1520,7 @@ export const CardView = memo(function CardView({
               pointerEvents="none"
               style={{
                 height: 4,
-                backgroundColor: withAlpha(swatch.strip, 0.72),
+                backgroundColor: withAlpha(swatch.strip, isLocked ? 0.9 : 0.72),
               }}
             />
           ) : null}
@@ -1347,8 +1530,13 @@ export const CardView = memo(function CardView({
         <View
           {...drag.panHandlers}
           style={[
-            { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: isImage ? 3 : 0 },
-            webCursor(drag.dragging ? "grabbing" : "grab"),
+            {
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: isImage ? 3 : 0,
+            },
+            webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab"),
           ]}
         >
           <Icon name={meta.icon} size={12} color={swatch.strip} />
@@ -1383,9 +1571,52 @@ export const CardView = memo(function CardView({
             >
               <Text style={{ color: c.accentForeground, fontSize: 10, fontWeight: "600" }}>{L("Done", "完成")}</Text>
             </Pressable>
-          ) : card.agentId ? (
-            <Icon name="Link2" size={11} color={c.foregroundMuted} />
-          ) : null}
+          ) : (
+            <>
+              {card.agentId ? <Icon name="Link2" size={11} color={c.foregroundMuted} /> : null}
+              {onToggleLock && zoom !== "far" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={isLocked ? L("Unlock card", "解锁卡片") : L("Lock card", "锁定卡片")}
+                  hitSlop={6}
+                  onPress={(e) => {
+                    (e as { stopPropagation?: () => void }).stopPropagation?.();
+                    onToggleLock(card.id);
+                  }}
+                  style={(state) => {
+                    const btnHover = (state as { hovered?: boolean }).hovered === true;
+                    return [
+                      {
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        width: 22,
+                        height: 20,
+                        borderRadius: 6,
+                        borderWidth: isLocked ? 1 : 0,
+                        borderColor: isLocked ? withAlpha(c.foreground, 0.18) : "transparent",
+                        backgroundColor: isLocked
+                          ? btnHover
+                            ? withAlpha(c.foreground, 0.16)
+                            : withAlpha(c.foreground, 0.09)
+                          : btnHover
+                            ? withAlpha(c.foreground, 0.09)
+                            : "transparent",
+                        opacity: isLocked ? 1 : hovered || selected || btnHover ? 0.85 : Platform.OS === "web" ? 0.34 : 0.65,
+                      },
+                      webCursor("pointer"),
+                    ];
+                  }}
+                >
+                  <Icon
+                    name={isLocked ? "Lock" : "LockOpen"}
+                    size={11}
+                    color={isLocked ? c.foreground : c.foregroundMuted}
+                  />
+                </Pressable>
+              ) : null}
+            </>
+          )}
         </View>
 
         {/* Body */}
@@ -1440,14 +1671,14 @@ export const CardView = memo(function CardView({
             >
               {card.done ? <Icon name="Check" size={11} color={c.accentForeground} /> : null}
             </Pressable>
-            <View {...drag.panHandlers} style={[{ flex: 1, gap: 2 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
+            <View {...drag.panHandlers} style={[{ flex: 1, gap: 2 }, webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}>
               {card.title ? (
                 <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12.5, fontWeight: "600" }}>
                   {card.title}
                 </Text>
               ) : null}
               <Text
-                numberOfLines={card.size ? 12 : 3}
+                numberOfLines={canClip ? undefined : card.size ? 12 : 3}
                 style={{
                   color: c.foreground,
                   fontSize: zoom === "far" ? 18 : 13,
@@ -1468,21 +1699,22 @@ export const CardView = memo(function CardView({
             height={displayH}
             far={zoom === "far"}
             dragging={drag.dragging}
+            locked={isLocked}
             panHandlers={drag.panHandlers}
           />
         ) : card.kind === "file" ? (
-          <View {...drag.panHandlers} style={[{ gap: 3 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
+          <View {...drag.panHandlers} style={[{ gap: 3 }, webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}>
             <Text numberOfLines={1} style={{ color: c.foreground, fontSize: zoom === "far" ? 17 : 12.5, fontWeight: "600" }}>
               {card.filePath || card.title || card.text || L("(No file path)", "（未指定文件）")}
             </Text>
             {card.filePath && card.text && card.text !== card.filePath ? (
-              <Text numberOfLines={card.size ? 8 : 2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
+              <Text numberOfLines={canClip ? undefined : card.size ? 8 : 2} style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16 }}>
                 {card.text}
               </Text>
             ) : null}
           </View>
         ) : (
-          <View {...drag.panHandlers} style={[{ gap: 4, flex: 1 }, webCursor(drag.dragging ? "grabbing" : "grab")]}>
+          <View {...drag.panHandlers} style={[{ gap: 4, flex: 1 }, webCursor(isLocked ? "default" : drag.dragging ? "grabbing" : "grab")]}>
             {card.title ? (
               <Text numberOfLines={1} style={{ color: c.foreground, fontSize: zoom === "far" ? 19 : 13.5, fontWeight: "600" }}>
                 {card.title}
@@ -1501,7 +1733,7 @@ export const CardView = memo(function CardView({
               />
             ) : (
               <Text
-                numberOfLines={card.kind === "note" ? (card.size ? 16 : 4) : 2}
+                numberOfLines={canClip ? undefined : card.kind === "note" ? (card.size ? 16 : 4) : 2}
                 style={{ color: c.foreground, fontSize: zoom === "far" ? 18 : 13, lineHeight: zoom === "far" ? 22 : 18 }}
               >
                 {(card.kind === "note" ? stripMarkdown(card.text) : card.text) ||
@@ -1568,12 +1800,12 @@ export const CardView = memo(function CardView({
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 3,
-                  paddingHorizontal: 7,
+                  paddingHorizontal: 8,
                   paddingVertical: 1.5,
                   borderRadius: 999,
-                  backgroundColor: withAlpha(c.surface0, 0.72),
+                  backgroundColor: swatch.bg,
                   borderWidth: 1,
-                  borderColor: withAlpha(swatch.border, 0.8),
+                  borderColor: withAlpha(swatch.border, 0.9),
                 }}
               >
                 <Icon name="ChevronDown" size={10} color={swatch.strip} />
@@ -1584,8 +1816,8 @@ export const CardView = memo(function CardView({
         ) : null}
       </View>
 
-      {/* Freeform bottom-right resize corner handle */}
-      {selected && !multiSelected && !drag.dragging && !inlineEditing && zoom !== "far" ? (
+      {/* Freeform bottom-right resize corner handle (available at all zoom levels when selected & unlocked) */}
+      {selected && !multiSelected && !drag.dragging && !inlineEditing && !isLocked ? (
         <CardResizeHandle
           theme={theme}
           width={displayW}
@@ -1595,8 +1827,11 @@ export const CardView = memo(function CardView({
           chromeHeight={isImage ? IMAGE_CARD_CHROME_H + (card.text.trim() ? 26 : 0) : 0}
           maxWidth={isImage ? 960 : undefined}
           maxHeight={isImage ? 820 : undefined}
+          large={zoom === "far"}
+          label={L("Drag to resize card (double-click to reset default size)", "拖动调整卡片大小（双击恢复默认尺寸）")}
           onPreview={setPreviewSize}
           onCommit={(size) => onResize(card.id, size)}
+          onDoubleClick={card.size && onResetSize ? () => onResetSize(card.id) : undefined}
         />
       ) : null}
     </Animated.View>
@@ -1627,6 +1862,7 @@ export const ControlZone = memo(function ControlZone({
   onRunSidecar,
   onOpenReports,
   onJumpNeeds,
+  onContextMenu,
 }: {
   rect: Rect & { pinned: boolean };
   theme: PluginTheme;
@@ -1649,6 +1885,7 @@ export const ControlZone = memo(function ControlZone({
   onRunSidecar(): void;
   onOpenReports(): void;
   onJumpNeeds(): void;
+  onContextMenu?(clientX: number, clientY: number): void;
 }) {
   const c = theme.colors;
   const { isZh, L } = useLang();
@@ -1659,10 +1896,22 @@ export const ControlZone = memo(function ControlZone({
   const sidecarTone: Tone =
     sidecar?.state === "running" ? "run" : sidecar?.state === "error" ? "fail" : sidecar?.enabled ? "review" : "idle";
 
+  const ctrlRef = useRef<View | null>(null);
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
   const masterCardRef = useRef<View | null>(null);
   const onHoverRef = useRef(onAgentHoverChange);
   onHoverRef.current = onAgentHoverChange;
   const hasHover = Boolean(onAgentHoverChange);
+
+  useEffect(() => {
+    if (!onContextMenuRef.current) return;
+    return attachWebContextMenu(
+      ctrlRef.current,
+      ({ clientX, clientY }) => onContextMenuRef.current?.(clientX, clientY),
+      { stopPropagation: true },
+    );
+  }, []);
 
   useEffect(() => {
     if (!masterAgentId || !hasHover) return;
@@ -1671,6 +1920,7 @@ export const ControlZone = memo(function ControlZone({
 
   return (
     <Animated.View
+      ref={ctrlRef}
       style={[
         {
           position: "absolute",

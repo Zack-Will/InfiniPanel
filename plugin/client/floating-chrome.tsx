@@ -4,7 +4,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { PanResponder, Pressable, Text, View } from "react-native";
 import type { Board, LogEntry, Point, Snapshot } from "../shared/model";
 import { Dot, toneColor } from "./agent-card";
-import { useLang } from "./i18n";
+import { useLang, type UiLanguage } from "./i18n";
 import { workspaceTone, type CanvasLayout, type Rect } from "./layout";
 import { chromeSurface, withAlpha } from "./theme-tokens";
 import type { CanvasToolMode, ViewState, ZoomLevel } from "./viewport";
@@ -187,6 +187,7 @@ export function FloatingTopBar({
   organizeOpen,
   onToggleOrganize,
   onOpenSearch,
+  settingsMenuOpen,
   onOpenSettings,
   onDockDrop,
   onDockTap,
@@ -214,6 +215,7 @@ export function FloatingTopBar({
   organizeOpen: boolean;
   onToggleOrganize(): void;
   onOpenSearch(): void;
+  settingsMenuOpen?: boolean;
   onOpenSettings(): void;
   onDockDrop(kind: DockItemKind, pageX: number, pageY: number): void;
   onDockTap(kind: DockItemKind): void;
@@ -423,7 +425,7 @@ export function FloatingTopBar({
           onPress={onToggleTodo}
         />
         <PillButton theme={theme} icon="Inbox" label={compact ? undefined : L("Inbox", "Inbox")} active={inboxOpen} badge={inboxUnread} onPress={onToggleInbox} />
-        {!compact ? <PillButton theme={theme} icon="Settings" onPress={onOpenSettings} /> : null}
+        {!compact ? <PillButton theme={theme} icon="Settings" active={Boolean(settingsMenuOpen)} onPress={onOpenSettings} /> : null}
       </View>
 
       {/* Floating drag ghost when dragging from creation dock */}
@@ -587,6 +589,229 @@ export function OrganizeMenu({
       )}
       <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
       {row("RotateCcw", L("Reset all layouts", "重置全部布局"), L("Incl. control", "含控制区"), onRequestReset, true)}
+    </View>
+  );
+}
+
+// ---------- Top-Right Settings Quick Menu (Global Settings Jump + Project Overrides) ----------
+
+export function SettingsMenu({
+  theme,
+  open,
+  projectName,
+  language,
+  onChangeLanguage,
+  onClose,
+  onOpenGlobalSettings,
+  onOpenProjectSettings,
+}: {
+  theme: PluginTheme;
+  open: boolean;
+  projectName: string;
+  language?: UiLanguage;
+  onChangeLanguage?(next: UiLanguage): void;
+  onClose(): void;
+  onOpenGlobalSettings?(): void;
+  onOpenProjectSettings(): void;
+}) {
+  const { isZh, L } = useLang();
+  if (!open) return null;
+  const c = theme.colors;
+  const glass = chromeSurface(theme);
+  const activeLang: UiLanguage = language ?? "auto";
+  const langOptions: readonly { value: UiLanguage; label: string }[] = [
+    { value: "auto", label: L("Auto", "跟随") },
+    { value: "zh-CN", label: "中文" },
+    { value: "en", label: "EN" },
+  ];
+
+  const item = (
+    icon: string,
+    title: string,
+    subtitle: string,
+    onPress: () => void,
+    options?: { accent?: boolean; trailingIcon?: string },
+  ) => (
+    <Pressable
+      key={title}
+      accessibilityRole="button"
+      onPress={() => {
+        onClose();
+        onPress();
+      }}
+      style={(state) => {
+        const hovered = (state as { hovered?: boolean }).hovered === true;
+        return [
+          {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            paddingHorizontal: 10,
+            paddingVertical: 9,
+            borderRadius: 10,
+            backgroundColor: hovered
+              ? options?.accent
+                ? withAlpha(c.accent, 0.12)
+                : withAlpha(c.foreground, 0.06)
+              : "transparent",
+          },
+          webCursor("pointer"),
+        ];
+      }}
+    >
+      <View
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 8,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: options?.accent ? withAlpha(c.accent, 0.14) : withAlpha(c.foreground, 0.06),
+        }}
+      >
+        <Icon name={icon} size={14} color={options?.accent ? c.accent : c.foregroundMuted} />
+      </View>
+      <View style={{ flex: 1, gap: 1 }}>
+        <Text numberOfLines={1} style={{ color: options?.accent ? c.accent : c.foreground, fontSize: 13, fontWeight: "600" }}>
+          {title}
+        </Text>
+        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 11 }}>
+          {subtitle}
+        </Text>
+      </View>
+      {options?.trailingIcon ? <Icon name={options.trailingIcon} size={13.5} color={options?.accent ? c.accent : c.foregroundMuted} /> : null}
+    </Pressable>
+  );
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        zIndex: 82,
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={L("Close settings menu", "关闭设置菜单")}
+        onPress={onClose}
+        style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}
+      />
+      <View
+        style={[
+          {
+            position: "absolute",
+            top: 62,
+            right: 14,
+            width: 276,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: glass.border,
+            backgroundColor: glass.bg,
+            padding: 6,
+            gap: 3,
+          },
+          webGlass(16),
+          webShadow("lg"),
+        ]}
+      >
+        {onOpenGlobalSettings
+          ? item(
+              "Settings",
+              L("Global plugin settings", "全局插件设置"),
+              L("Master defaults · Sidecar policy & webhook", "默认权限 · Sidecar 巡检策略与 Webhook"),
+              onOpenGlobalSettings,
+              { accent: true, trailingIcon: "ArrowUpRight" },
+            )
+          : null}
+        {onOpenGlobalSettings ? <View style={{ height: 1, backgroundColor: c.border, marginVertical: 2, marginHorizontal: 6 }} /> : null}
+        {item(
+          "Sliders",
+          L("Project overrides", "当前项目编排设置"),
+          L(`Master level & Sidecar for ${projectName}`, `仅为「${projectName}」覆盖权限与巡检`),
+          onOpenProjectSettings,
+        )}
+        {onChangeLanguage ? (
+          <>
+            <View style={{ height: 1, backgroundColor: c.border, marginVertical: 3, marginHorizontal: 6 }} />
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                paddingHorizontal: 10,
+                paddingVertical: 7,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="Globe" size={13.5} color={c.foregroundMuted} />
+                <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500" }}>{L("Language", "界面语言")}</Text>
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: withAlpha(c.surface0, 0.9),
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  gap: 2,
+                }}
+              >
+                {langOptions.map((opt) => {
+                  const selected = activeLang === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        opt.value === "auto"
+                          ? L("Follow Paseo language", "跟随 Paseo 语言")
+                          : opt.value === "zh-CN"
+                            ? "切换为简体中文"
+                            : "Switch to English"
+                      }
+                      onPress={() => onChangeLanguage(opt.value)}
+                      style={[
+                        {
+                          paddingHorizontal: 8,
+                          paddingVertical: 3.5,
+                          borderRadius: 6,
+                          backgroundColor: selected ? c.accent : "transparent",
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: selected ? c.accentForeground : c.foregroundMuted,
+                          fontSize: 11,
+                          fontWeight: selected ? "600" : "500",
+                        }}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+            <Text style={{ color: c.foregroundMuted, fontSize: 10.5, paddingHorizontal: 10, paddingBottom: 4 }}>
+              {activeLang === "auto"
+                ? L(`Following Paseo (${isZh ? "中文" : "English"})`, `当前跟随 Paseo（${isZh ? "简体中文" : "English"}）`)
+                : activeLang === "zh-CN"
+                  ? "当前固定为简体中文"
+                  : "Locked to English"}
+            </Text>
+          </>
+        ) : null}
+      </View>
     </View>
   );
 }

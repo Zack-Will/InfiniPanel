@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { z } from "zod";
+import { CARD_GAP, CARD_SIZE, estimateCardSize, nextCardSlot, type CardSizeInput } from "../../shared/card-layout";
 import type { AgentView, Board, Card, Point, Section } from "../../shared/model";
 import { CardColorSchema, CardKindSchema, PointSchema } from "../../shared/model";
 import { levelAtLeast } from "../../shared/orchestration";
@@ -26,29 +27,22 @@ const TIMELINE_FETCH = 24;
 const MESSAGE_CHARS = 280;
 const LOG_TAIL = 10;
 
-/** Default placement grid. Free cards stack in a column left of the control zone, outside auto layout. */
-export const CARD_SLOT = { w: 240, h: 100, gap: 20 } as const;
+/** Default placement grid. Free cards stack in a column below the control zone, outside auto layout. */
+export const CARD_SLOT = { w: CARD_SIZE.note.w, h: CARD_SIZE.note.h, gap: CARD_GAP } as const;
 const CTRL_DEFAULT: Point = { x: 0, y: 0 };
 /** Control zone height in the client layout (client/layout.ts G.ctrlH); free cards stack below it. */
-const CTRL_H = 210;
+const CTRL_H = 292;
 
-function overlaps(a: Point, b: Point): boolean {
-  return Math.abs(a.x - b.x) < CARD_SLOT.w && Math.abs(a.y - b.y) < CARD_SLOT.h;
-}
-
-/** First free slot in a column, skipping existing cards in the same space (free canvas or one region). */
-export function defaultCardPos(board: Board, workspaceId: string | null): Point {
+/** First free slot in a column, skipping existing cards' true estimated heights in the same space. */
+export function defaultCardPos(board: Board, workspaceId: string | null, candidate?: CardSizeInput): Point {
   const ctrl = board.ctrlPos ?? CTRL_DEFAULT;
   const origin: Point =
     // Free cards: a column below the control zone (world coordinates stay non-negative).
     // Region cards: the region's card lane, right of its agent trees; positions are lane-relative.
     workspaceId === null ? { x: Math.max(0, ctrl.x), y: Math.max(0, ctrl.y) + CTRL_H + 24 } : { x: 0, y: 0 };
-  const taken = board.cards.filter((c) => c.workspaceId === workspaceId).map((c) => c.pos);
-  for (let i = 0; i < 500; i++) {
-    const p = { x: origin.x, y: origin.y + i * (CARD_SLOT.h + CARD_SLOT.gap) };
-    if (!taken.some((t) => overlaps(t, p))) return p;
-  }
-  return origin;
+  const existing = board.cards.filter((c) => c.workspaceId === workspaceId);
+  const newSize = candidate ? estimateCardSize(candidate) : { w: CARD_SLOT.w, h: CARD_SLOT.h };
+  return nextCardSlot(existing, origin, newSize, CARD_GAP);
 }
 
 function agentRow(a: AgentView) {
@@ -76,6 +70,7 @@ function cardRow(c: Card) {
     url: c.url,
     filePath: c.filePath ?? null,
     ...(c.imageId ? { imageId: c.imageId, imageWidth: c.imageWidth ?? null, imageHeight: c.imageHeight ?? null } : {}),
+    ...(c.locked ? { locked: true } : {}),
     color: c.color ?? "default",
     done: c.done,
     workspaceId: c.workspaceId,
@@ -159,6 +154,7 @@ export async function readCanvas(env: ToolEnv, detail: "summary" | "cards" | "fu
       status: w.status,
       collapsed: region.collapsed,
       pinnedPos: region.pos,
+      ...(region.locked ? { locked: true } : {}),
       lastActivityAt: w.lastActivityAt,
       cardCount: board.cards.filter((c) => c.workspaceId === w.id).length,
       agents: (byWorkspace.get(w.id) ?? []).map(agentRow),
@@ -253,7 +249,16 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
       const now = new Date().toISOString();
       const stored = await mutateBoard(session.projectId, env.actor, `新建${KIND_LABEL[input.kind]}「${clip(input.text, 16)}」`, (board) => {
         const workspaceId = input.workspaceId ?? null;
-        const pos = input.x !== undefined && input.y !== undefined ? { x: input.x, y: input.y } : defaultCardPos(board, workspaceId);
+        const pos =
+          input.x !== undefined && input.y !== undefined
+            ? { x: input.x, y: input.y }
+            : defaultCardPos(board, workspaceId, {
+                kind: input.kind,
+                title: input.title ?? null,
+                text: input.text,
+                url: input.url ?? null,
+                filePath: input.filePath ?? null,
+              });
         const card: Card = {
           id,
           kind: input.kind,
@@ -329,6 +334,9 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     run: async (input, env) => {
       const stored = await mutateBoard(session.projectId, env.actor, "删除卡片", (board) => {
         const card = findCard(board, input.id);
+        if (card.locked) {
+          throw new ToolError("这张卡片已锁定，请先在画布解锁后再删除");
+        }
         if (card.createdBy === "user" && !levelAtLeast(env.level, "L3")) {
           throw new ToolError("这张卡片是用户建的，删除需要 L3 权限。可以改成标记完成，或在回复里建议用户删除");
         }
@@ -362,10 +370,14 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
       const stored = await mutateBoard(session.projectId, env.actor, `${parts.join("并")}工作区「${clip(ws.name, 16)}」`, (board) => {
         const current = board.regions[ws.id] ?? { pos: null, collapsed: false };
         const next = {
+          ...current,
           pos: pin ? { x: input.x as number, y: input.y as number } : unpin ? null : current.pos,
           collapsed: input.collapsed ?? current.collapsed,
         };
         const moved = !samePosition(next.pos, current.pos);
+        if (moved && current.locked) {
+          throw new ToolError("这个工作区已锁定，请先在画布解锁后再移动或取消固定");
+        }
         if (moved && current.pos && !levelAtLeast(env.level, pinnedLevel)) {
           throw new ToolError(`这个工作区框已经被固定，移动或取消固定需要 ${pinnedLevel} 权限`);
         }
@@ -422,6 +434,9 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
       const pinnedLevel = await session.getPinnedMoveMinLevel?.() ?? "L3";
       const stored = await mutateBoard(session.projectId, env.actor, "调整主题分区", (board) => {
         const section = findSection(board, id);
+        if (pinnedPos !== undefined && section.locked && !samePosition(section.pos, pinnedPos)) {
+          throw new ToolError("这个分区已锁定，请先在画布解锁后再移动或取消固定");
+        }
         if (pinnedPos !== undefined && section.pos && !samePosition(section.pos, pinnedPos) && !levelAtLeast(env.level, pinnedLevel)) {
           throw new ToolError(`这个分区已经被固定，移动或取消固定需要 ${pinnedLevel} 权限`);
         }
@@ -446,6 +461,9 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
       const pinnedLevel = await session.getPinnedMoveMinLevel?.() ?? "L3";
       const stored = await mutateBoard(session.projectId, env.actor, "解散主题分区", (board) => {
         const section = findSection(board, id);
+        if (section.locked) {
+          throw new ToolError("这个分区已锁定，请先在画布解锁后再解散");
+        }
         if (section.pos && !levelAtLeast(env.level, pinnedLevel)) {
           throw new ToolError(`解散已固定分区需要 ${pinnedLevel} 权限`);
         }

@@ -2,19 +2,23 @@
 
 InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an infinite Freeform-style canvas alongside an outline view — bringing workspaces, Main/Sub agent trees, Markdown sticky notes, aggregated todos, embedded agent chat, Master orchestration, and Sidecar patrols onto one live board.
 
-> **Version:** `v0.3.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文
+> **Version:** `v0.4.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文 (instant in-plugin toggle)
 
 ![InfiniPanel Canvas](plugin/assets/screenshot-canvas-en.png)
 
 ## Features
 
 ### Infinite Canvas & Outline View
-- **Workspace regions & draggable agent trees**: Active workspaces appear as dashed regions with their Main → Sub agent hierarchies, live turn status, context usage, diff stats, and an independent per-workspace archived-session toggle (`+N 归档`). Drag any session card freely inside its workspace—dragging a Main session glides its entire Sub subtree and connector wires together at 60fps, with per-workspace and global one-click auto-arrange reset (`Ctrl/Cmd+Z` undoable).
-- **Thematic sections**: Group related workspaces into collapsible, color-coded Freeform sections.
+- **Workspace regions, manual resizing & draggable agent trees**: Active workspaces appear as dashed regions (solid borders when locked) with their Main → Sub agent hierarchies, live turn status, context usage, diff stats, and an independent per-workspace archived-session toggle (`+N 归档`). Drag any session card freely inside its workspace—dragging a Main session glides its entire Sub subtree and connector wires together at 60fps. Drag any unlocked workspace's bottom-right corner to resize width & height with live column-count previews that reflow sessions and cards responsively (double-click or right-click to reset auto size).
+- **Height-anchored right-side card lane**: Workspace cards (`note`, `todo`, `link`, `file`) default to uniform `280×120` dimensions row-aligned with the session grid on the left, stacking column-first up to the session area's height and wrapping into additional right columns so workspaces stay compact with zero bottom-left void. Hovering or selecting any card smoothly unfolds full Markdown or multi-line todo text right inside the lane, and manually resized cards always keep their custom dimensions (resizable at all zoom levels including far overview).
+- **Position locking (Card / Workspace / Section)**: Lock any card, workspace, or thematic section via its header lock toggle or right-click menu. Unlocked items show a dashed border; locked items switch cleanly to a solid border with calm neutral styling, prevent accidental drag/resize/delete/dissolve (while dragging across them naturally pans the canvas), preserve position during `Tidy all`, and are respected by Master server tools.
+- **Rich right-click context menus**: Right-click empty canvas, cards, workspaces, sections, session cards, the Control Zone, or multi-selections for instant contextual actions—including creating cards/workspaces at the exact click point, inline 6-color recoloring, locking, arranging workspace cards, resetting custom sizes, and jumping to settings.
+- **Obstacle-aware thematic sections**: Group related workspaces into collapsible, color-coded Freeform sections with automatic anti-overlap routing around pinned and locked workspaces even as sibling workspaces grow.
 - **Official model icons**: Bundled 32 official vendor SVG marks (Claude, OpenAI, Google Gemini/Gemma, DeepSeek, Qwen, Grok, Kimi, Z.ai/GLM, MiniMax, Doubao, Meta Llama, Mistral, and more) with automatic fallback to Paseo's native `ProviderIcon`.
-- **Freeform editing & snap highlights**: Floating creation dock (click or drag onto canvas), 4-quadrant negative/positive canvas placement, live dashed workspace border snap & detach cues when dragging cards across region boundaries, marquee multi-select (`Shift` + drag or Select tool) with batch align / stack / recolor / delete, custom connectors between cards and workspaces, and corner drag-resizing.
+- **Freeform editing & snap highlights**: Floating creation dock (click or drag onto canvas), 4-quadrant negative/positive canvas placement, live dashed workspace border snap & detach cues when dragging cards across region boundaries, marquee multi-select (`Shift` + drag or Select tool) with batch align / stack / recolor / delete, custom connectors between cards and workspaces, and all-zoom corner drag-resizing.
 - **Image cards & external drag-and-drop**: Drag images directly from your desktop onto the canvas, paste screenshots with `Ctrl/Cmd+V`, or pick local files / remote URLs from the dock. Stored cleanly outside `board.json` with SHA-256 deduplication, auto-optimization for oversized static images, aspect-ratio-locked resizing, and double-click full-size lightbox preview.
 - **Archive zone isolation**: Expanding the Archive zone shows archived workspaces without leaking archived sessions into active workspaces.
+- **Quick global settings & instant EN / 中文 language toggle**: Click the top-right gear menu (or project gallery / Command Center) to jump straight to Paseo's Global Plugin Settings or switch InfiniPanel instantly between **Auto**, **简体中文**, and **English** (persisted host-wide).
 
 ### Markdown Sticky Notes & Todo Hub
 - **Cross-platform Markdown sticky notes**: Native React Native renderer supporting headings, bold/italic/strikethrough, inline code, fenced code blocks, blockquotes, tables, clickable links, and interactive `- [ ]` / `- [x]` checkboxes directly on the canvas.
@@ -35,7 +39,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 Install directly from GitHub on any Paseo `>= 0.20.0` daemon:
 
 ```bash
-paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.3.0
+paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.4.0
 ```
 
 Or install from a local clone for development:

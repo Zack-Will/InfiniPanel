@@ -4,16 +4,17 @@ import { Icon, Loading, ScrollView, TextInput } from "@getpaseo/plugin/client/ui
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { projectsRpc } from "../shared/model";
-import { useLang } from "./i18n";
+import { useLang, useLanguageControl } from "./i18n";
 import { withAlpha } from "./theme-tokens";
 import { webCursor, webShadow } from "./web";
 
 type ProjectRow = Awaited<ReturnType<ReturnType<typeof useRpc<typeof projectsRpc.input, typeof projectsRpc.output>>>>["projects"][number];
 
-export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => void) {
+export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => void, openGlobalSettings?: () => void) {
   return function HomeScreen({ theme, layout }: PluginScreenProps) {
     const c = theme.colors;
-    const { L } = useLang();
+    const { isZh, L } = useLang();
+    const { setLanguage } = useLanguageControl();
     const listProjects = useRpc(projectsRpc);
     const [rows, setRows] = useState<ProjectRow[] | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -125,6 +126,60 @@ export function createHomeScreen(openScreen: (input: PluginOpenScreenInput) => v
                 {L("Boards only", "仅看已有画布")}
               </Text>
             </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={L("Switch language (Chinese / English)", "切换中英文")}
+              onPress={() => void setLanguage(isZh ? "en" : "zh-CN")}
+              style={(state) => {
+                const hovered = (state as { hovered?: boolean }).hovered === true;
+                return [
+                  {
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 5,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: hovered ? c.accent : c.border,
+                    backgroundColor: hovered ? withAlpha(c.accent, 0.1) : c.surface1,
+                  },
+                  webCursor("pointer"),
+                ];
+              }}
+            >
+              <Icon name="Globe" size={14} color={c.foregroundMuted} />
+              <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500" }}>{isZh ? "中文 / EN" : "EN / 中文"}</Text>
+            </Pressable>
+            {openGlobalSettings ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={L("Open global settings", "打开全局设置")}
+                onPress={openGlobalSettings}
+                style={(state) => {
+                  const hovered = (state as { hovered?: boolean }).hovered === true;
+                  return [
+                    {
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: hovered ? c.accent : c.border,
+                      backgroundColor: hovered ? withAlpha(c.accent, 0.1) : c.surface1,
+                    },
+                    webCursor("pointer"),
+                  ];
+                }}
+              >
+                <Icon name="Settings" size={14} color={c.foreground} />
+                {!layout.compact ? (
+                  <Text style={{ color: c.foreground, fontSize: 12.5, fontWeight: "500" }}>{L("Global settings", "全局设置")}</Text>
+                ) : null}
+              </Pressable>
+            ) : null}
           </View>
         </View>
 

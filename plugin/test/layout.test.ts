@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import {
   agentSubtreeIds,
+  CARD_GAP,
+  clampContextMenuPosition,
   computeLayout,
   computeSubtreeMovePositions,
+  estimateCardSize,
+  hitTestCanvas,
+  rectsIntersect,
   trayWorkspaces,
   isOnCanvas,
   regionAt,
   resolveCardPlacement,
   detachedCardWorldPos,
+  WORKSPACE_CARD_SIZE,
   G,
 } from "../client/layout";
+import { arrangeWorkspaceCardPositions, nextCardSlot } from "../shared/card-layout";
 import { applyImport } from "../client/import-logic";
-import { emptyBoard, type Board, type Snapshot, type AgentView, type WorkspaceView, type Card } from "../shared/model";
+import { emptyBoard, CardSchema, RegionSchema, SectionSchema, type Board, type Snapshot, type AgentView, type WorkspaceView, type Card } from "../shared/model";
 
 const ws = (id: string, status: WorkspaceView["status"], extra: Partial<WorkspaceView> = {}): WorkspaceView =>
   ({ id, name: id, status, kind: "local_checkout", directory: "/p", archived: false, createdAt: null, lastActivityAt: "2026-11-05T00:00:00Z", ...extra });
@@ -96,7 +103,8 @@ const pinned = L.regions.find((x) => x.workspace.id === "new1")!;
 assert.deepEqual([pinned.rect.x, pinned.rect.y], [5000, 6000]);
 const inCard = L.cards.find((x) => x.card.id === "in")!;
 assert.deepEqual([inCard.rect.x, inCard.rect.y], [pinned.lane.x + 900, pinned.lane.y + 80]);
-assert.ok(pinned.lane.x > Math.max(...pinned.nodes.map((n) => n.rect.x + n.rect.w)), "card lane is right of the trees");
+assert.ok(pinned.lane.x > Math.max(...pinned.nodes.map((n) => n.rect.x + n.rect.w)), "card lane sits cleanly to the right of the session trees");
+assert.ok(pinned.cardDividerX !== null, "vertical divider separates session area and card lane when both exist");
 assert.ok(pinned.rect.x + pinned.rect.w >= inCard.rect.x + inCard.rect.w, "region grows to contain its cards");
 assert.ok(
   typeof inCard.maxHeight === "number" && inCard.rect.y + inCard.maxHeight <= pinned.rect.y + pinned.rect.h - G.regionFooter,
@@ -196,8 +204,8 @@ assert.equal(isOnCanvas(board, ws("late", "done", { kind: "archived", archived: 
   assert.equal(nodeA.rect.y, customReg.rect.y + G.regionHeader + G.regionPad + 180);
   assert.deepEqual(nodeB.parentRect, nodeA.rect, "child parentRect tracks manually dragged parent session");
 
-  // Card lane shifts cleanly right of the moved session card and workspace grows to enclose both.
-  assert.ok(customReg.lane.x >= nodeA.rect.x + nodeA.rect.w + G.treeGap);
+  // Right-side card lane shifts cleanly past the moved session card and workspace grows to enclose both.
+  assert.ok(customReg.lane.x > nodeA.rect.x + nodeA.rect.w);
   assert.ok(customReg.rect.x + customReg.rect.w >= nodeA.rect.x + nodeA.rect.w + G.regionPad);
   assert.ok(customReg.rect.y + customReg.rect.h >= nodeA.rect.y + nodeA.rect.h + G.regionPad + G.regionFooter);
 
@@ -231,6 +239,254 @@ assert.equal(isOnCanvas(board, ws("late", "done", { kind: "archived", archived: 
   // Dragging a leaf Sub moves only that Sub card.
   const movedLeaf = computeSubtreeMovePositions(autoReg, "bb", { x: 40, y: 30 });
   assert.deepEqual(Object.keys(movedLeaf), ["bb"]);
+
+  // CardSchema, RegionSchema, and SectionSchema support optional `locked` flags while staying backward-compatible.
+  const parsedLocked = CardSchema.parse({ ...card("c_lock", null, 10, 20), locked: true });
+  assert.equal(parsedLocked.locked, true);
+  const parsedLegacy = CardSchema.parse(card("c_old", null, 10, 20));
+  assert.equal(parsedLegacy.locked, undefined);
+
+  const parsedLockedRegion = RegionSchema.parse({ pos: { x: 100, y: 200 }, collapsed: false, locked: true });
+  assert.equal(parsedLockedRegion.locked, true);
+  assert.equal(RegionSchema.parse({ pos: null, collapsed: false }).locked, undefined);
+
+  const parsedLockedSection = SectionSchema.parse({ id: "s_lock", title: "Pinned", workspaceIds: ["new1"], collapsed: false, pos: { x: 10, y: 20 }, locked: true });
+  assert.equal(parsedLockedSection.locked, true);
+  assert.equal(SectionSchema.parse({ id: "s_old", title: "Auto", workspaceIds: [], collapsed: false }).locked, undefined);
+
+  // computeLayout exposes `region.locked` accurately for locked vs unlocked workspaces.
+  const lockBoard: Board = {
+    ...next,
+    regions: {
+      new1: { pos: { x: 400, y: 500 }, collapsed: false, locked: true },
+      old2: { pos: null, collapsed: false },
+    },
+  };
+  const lockLayout = computeLayout(lockBoard, snapshot);
+  assert.equal(lockLayout.regions.find((x) => x.workspace.id === "new1")?.locked, true);
+  assert.equal(lockLayout.regions.find((x) => x.workspace.id === "old2")?.locked, false);
+
+  // hitTestCanvas resolves exact z-order targets for right-click context menus.
+  const hitBoard: Board = {
+    ...next,
+    sections: [{ id: "sec_hit", title: "Focus", workspaceIds: ["new1"], collapsed: false, pos: null }],
+    cards: [card("c_in", "new1", 0, 0), card("c_top", null, 1200, 900), card("c_overlap", null, 1200, 900)],
+  };
+  const hitLayout = computeLayout(hitBoard, snapshot);
+  const hitCardIn = hitLayout.cards.find((x) => x.card.id === "c_in")!;
+  const hitReg = hitLayout.regions.find((x) => x.workspace.id === "new1")!;
+  const hitNode = hitReg.nodes[0];
+  const hitSec = hitLayout.sections[0];
+
+  // Card inside workspace wins over workspace region.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitCardIn.rect.x + 12, y: hitCardIn.rect.y + 12 }),
+    { kind: "card", cardId: "c_in" },
+  );
+  // Selected card wins over overlapping later card.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: 1210, y: 910 }, { selectedCardId: "c_top" }),
+    { kind: "card", cardId: "c_top" },
+  );
+  // Control zone hit.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitLayout.ctrl.x + 20, y: hitLayout.ctrl.y + 20 }),
+    { kind: "control" },
+  );
+  // Session card inside expanded workspace wins over region background.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitNode.rect.x + 10, y: hitNode.rect.y + 10 }),
+    { kind: "agent", workspaceId: "new1", agentId: hitNode.agent.id },
+  );
+  // Workspace header hits workspace region.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitReg.rect.x + 16, y: hitReg.rect.y + 12 }),
+    { kind: "region", workspaceId: "new1" },
+  );
+  // Section floating title pill above section top edge hits section.
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitSec.rect.x + 40, y: hitSec.rect.y - 8 }),
+    { kind: "section", sectionId: "sec_hit" },
+  );
+  // Archive zone hit.
+  assert.ok(hitLayout.archive);
+  assert.deepEqual(
+    hitTestCanvas(hitLayout, { x: hitLayout.archive!.rect.x + 12, y: hitLayout.archive!.rect.y + 12 }),
+    { kind: "archive" },
+  );
+  // Empty canvas (including negative coords) falls back to canvas.
+  assert.deepEqual(hitTestCanvas(hitLayout, { x: -420, y: -280 }), { kind: "canvas" });
+
+  // clampContextMenuPosition keeps menus inside viewport bounds and flips near right/bottom edges.
+  assert.deepEqual(clampContextMenuPosition({ x: 200, y: 150 }, { w: 236, h: 300 }, { w: 1200, h: 800 }), { x: 200, y: 150 });
+  assert.deepEqual(clampContextMenuPosition({ x: 1120, y: 740 }, { w: 236, h: 300 }, { w: 1200, h: 800 }), { x: 884, y: 440 });
+  assert.deepEqual(clampContextMenuPosition({ x: 5, y: 4 }, { w: 236, h: 300 }, { w: 1200, h: 800 }), { x: 10, y: 10 });
+
+  // Tall Master note + Sidecar todos never overlap: both new slot placement (nextCardSlot)
+  // and legacy overlapping coordinates (layoutRegionBody) separate cleanly with proper maxHeight.
+  const longMasterNote: Card = {
+    ...card("master_note", "new1", 0, 0),
+    kind: "note",
+    title: "分组索引 · Tools Development",
+    text: [
+      "### Paseo · Duet · 2",
+      "- daemon 侧完成回执 (Fleet) · 已结束，Mac 的 fleet-bridge 已升级并重启",
+      "- Google 域名独立分组 · 等你在 OpenClash 操作（见下方两张待办）",
+      "- 底部放量站监控与回滚方案待确认",
+      "- 补充压测与回归验证记录",
+    ].join("\n"),
+    source: "master",
+  };
+  const sidecarTodo1: Card = {
+    ...card("sc_todo_1", "new1", 0, 120), // Legacy hardcoded 120px slot that used to collide with note above
+    kind: "todo",
+    title: "已核实 · OpenClash 手动更新订阅与分流策略",
+    text: "**Master 核实 (12-09)**: Google 会话的最终回复确认了以下情况，需要先更新订阅再验证节点连通性。",
+    source: "sidecar",
+  };
+  const sidecarTodo2: Card = {
+    ...card("sc_todo_2", "new1", 0, 240), // Legacy hardcoded 240px slot that used to touch/overlap todo1
+    kind: "todo",
+    title: "已核实 · Google 改选具体节点并复测",
+    text: "**巡检报告**: hc 上的 Fleet 已升级到 0.9.0 (12 个工具)，但 claude.ai 的连接器可能还在旧节点。",
+    source: "sidecar",
+  };
+  const sideColCard: Card = {
+    ...card("side_col", "new1", 280, 0), // Second column to the right must stay at y = 0
+    kind: "todo",
+    title: "旁列卡片",
+    text: "位于右侧第二列",
+  };
+
+  // 1. Content-aware size estimation gives tall note & 3-line Sidecar todos realistic heights.
+  const noteSize = estimateCardSize(longMasterNote);
+  const todoSize = estimateCardSize(sidecarTodo1);
+  assert.ok(noteSize.h >= 200, `expected tall note height >= 200, got ${noteSize.h}`);
+  assert.ok(todoSize.h >= 124, `expected 3-line Sidecar todo height >= 124, got ${todoSize.h}`);
+
+  // 2. nextCardSlot places a newly added Sidecar todo strictly below the tall note with CARD_GAP.
+  const slot1 = nextCardSlot([longMasterNote], { x: 0, y: 0 }, todoSize, CARD_GAP);
+  assert.equal(slot1.x, 0);
+  assert.equal(slot1.y, noteSize.h + CARD_GAP);
+  const slot2 = nextCardSlot([longMasterNote, { ...sidecarTodo1, pos: slot1 }], { x: 0, y: 0 }, todoSize, CARD_GAP);
+  assert.equal(slot2.y, slot1.y + todoSize.h + CARD_GAP);
+
+  // 3. Height-Anchored Right-Lane Multi-Column Grid: workspace cards (Master note + Sidecar todos at x=0)
+  // standardize to 280×120 (row-aligned with 120px sessions, hover-to-expand inside the right lane),
+  // stacking column-first up to the session area's height and wrapping into a second right column when exceeded.
+  const twoRowSnapshot: Snapshot = {
+    ...snapshot,
+    agents: [
+      ag("m1", "new1"),
+      ag("m2", "new1"),
+      ag("m3", "new1"),
+      ag("m4", "new1"),
+      ag("m5", "new1"),
+    ],
+  };
+  const crowdedBoard: Board = { ...board, cards: [longMasterNote, sidecarTodo1, sidecarTodo2, sideColCard] };
+  const crowdedLayout = computeLayout(crowdedBoard, twoRowSnapshot);
+  const crowdedReg = crowdedLayout.regions.find((x) => x.workspace.id === "new1")!;
+  const placedNote = crowdedLayout.cards.find((x) => x.card.id === "master_note")!;
+  const placedTodo1 = crowdedLayout.cards.find((x) => x.card.id === "sc_todo_1")!;
+  const placedTodo2 = crowdedLayout.cards.find((x) => x.card.id === "sc_todo_2")!;
+  const placedSide = crowdedLayout.cards.find((x) => x.card.id === "side_col")!;
+
+  assert.deepEqual([placedNote.rect.w, placedNote.rect.h], [WORKSPACE_CARD_SIZE.w, WORKSPACE_CARD_SIZE.h]);
+  assert.deepEqual([placedTodo1.rect.w, placedTodo1.rect.h], [WORKSPACE_CARD_SIZE.w, WORKSPACE_CARD_SIZE.h]);
+  assert.deepEqual([placedTodo2.rect.w, placedTodo2.rect.h], [WORKSPACE_CARD_SIZE.w, WORKSPACE_CARD_SIZE.h]);
+  assert.equal(placedNote.maxHeight, WORKSPACE_CARD_SIZE.h, "unresized workspace note rests at 120px and expands on hover");
+  assert.equal(placedTodo1.maxHeight, WORKSPACE_CARD_SIZE.h);
+  // In a 2-row session workspace (250px tall), cards 1 & 2 fill column 1 matching session rows 1 & 2,
+  // and card 3 wraps cleanly to column 2 row 1 — zero bottom-left void!
+  assert.equal(placedNote.rect.x, crowdedReg.lane.x);
+  assert.equal(placedNote.rect.y, crowdedReg.lane.y);
+  assert.equal(placedTodo1.rect.x, crowdedReg.lane.x);
+  assert.equal(placedTodo1.rect.y, crowdedReg.lane.y + WORKSPACE_CARD_SIZE.h + G.rowGap);
+  assert.equal(placedTodo2.rect.x, crowdedReg.lane.x + WORKSPACE_CARD_SIZE.w + 14);
+  assert.equal(placedTodo2.rect.y, crowdedReg.lane.y);
+  // Manually placed card (x > 0) keeps its custom lane offset.
+  assert.deepEqual([placedSide.rect.x, placedSide.rect.y], [crowdedReg.lane.x + 280, crowdedReg.lane.y]);
+  assert.ok(
+    placedTodo1.rect.y + placedTodo1.rect.h + G.regionPad + G.regionFooter <= crowdedReg.rect.y + crowdedReg.rect.h,
+    "workspace region grows to fully enclose all cards",
+  );
+
+  // 4. Manual workspace resizing (`region.size`) narrows session columns & folds right-lane cards into 1 column when taller.
+  const narrowedBoard: Board = {
+    ...board,
+    regions: { new1: { pos: null, collapsed: false, size: { w: 980, h: 520 } } },
+    cards: [longMasterNote, sidecarTodo1, sidecarTodo2],
+  };
+  const narrowedLayout = computeLayout(narrowedBoard, twoRowSnapshot);
+  const narrowedReg = narrowedLayout.regions.find((x) => x.workspace.id === "new1")!;
+  assert.equal(narrowedReg.customSized, true);
+  assert.ok(narrowedReg.rect.w >= 980 && narrowedReg.rect.w < 1020, `narrowed 2-col + card lane width expected ~980, got ${narrowedReg.rect.w}`);
+  assert.ok(narrowedReg.rect.h >= 520, "respects custom minimum height");
+  const nNote = narrowedLayout.cards.find((x) => x.card.id === "master_note")!;
+  const nTodo1 = narrowedLayout.cards.find((x) => x.card.id === "sc_todo_1")!;
+  const nTodo2 = narrowedLayout.cards.find((x) => x.card.id === "sc_todo_2")!;
+  assert.equal(nNote.rect.x, narrowedReg.lane.x);
+  assert.equal(nTodo1.rect.x, narrowedReg.lane.x);
+  assert.equal(nTodo2.rect.x, narrowedReg.lane.x, "all 3 cards fold cleanly into 1 right column once sessions wrap to 3 rows");
+  assert.equal(nTodo2.rect.y, nTodo1.rect.y + WORKSPACE_CARD_SIZE.h + G.rowGap);
+
+  // 5. Manually resized workspace card (`card.size`) honors its custom width & height.
+  const customSizedCard: Card = { ...longMasterNote, id: "big_note", size: { w: 420, h: 240 } };
+  const bigLayout = computeLayout({ ...board, cards: [customSizedCard] }, snapshot);
+  const placedBig = bigLayout.cards.find((x) => x.card.id === "big_note")!;
+  assert.deepEqual([placedBig.rect.w, placedBig.rect.h, placedBig.maxHeight], [420, 240, 240]);
+
+  // 6. arrangeWorkspaceCardPositions packs scattered/overlapping unlocked cards into a neat column while preserving locked cards.
+  const lockedMid: Card = { ...card("locked_mid", "new1", 0, 220), kind: "todo", title: "锁定待办", text: "保持原位", locked: true };
+  const scattered1: Card = { ...card("sc1", "new1", 310, 40), kind: "todo", title: "散落 1", text: "第一张未锁定待办", pinnedPos: true };
+  const scattered2: Card = { ...card("sc2", "new1", 12, 160), kind: "todo", title: "散落 2", text: "第二张未锁定待办", pinnedPos: true };
+  const otherWsCard: Card = { ...card("other_ws", "old2", 99, 99), kind: "note", text: "其他工作区不受影响" };
+  const arranged = arrangeWorkspaceCardPositions([lockedMid, scattered1, scattered2, otherWsCard], "new1");
+  assert.equal(arranged.locked_mid, undefined, "locked card stays anchored");
+  assert.equal(arranged.other_ws, undefined, "other workspace card untouched");
+  assert.deepEqual(arranged.sc1, { x: 0, y: 0 }, "first unlocked card fits neatly above locked card");
+  assert.deepEqual(arranged.sc2, { x: 0, y: 220 + WORKSPACE_CARD_SIZE.h + CARD_GAP }, "second unlocked card routes cleanly below locked card");
+
+  // 7. Obstacle-aware section layout: pinned/locked members inside a section NEVER overlap each other or unpinned siblings even when an upper locked workspace grows taller.
+  const mixedSectionBoard: Board = {
+    ...next,
+    regions: {
+      // Simulate both top and lower workspaces locked from an earlier layout before the top one grew taller.
+      new1: { pos: { x: G.originX + G.sectionPad, y: G.sectionTopPad }, collapsed: false, locked: true },
+      old2: { pos: { x: G.originX + G.sectionPad, y: G.sectionTopPad + 160 }, collapsed: false, locked: true },
+    },
+    sections: [{ id: "sec_mix", title: "Mixed Section", workspaceIds: ["new1", "old2", "old1"], collapsed: false, pos: null }],
+    cards: [longMasterNote, sidecarTodo1, sidecarTodo2],
+  };
+  const mixedLayout = computeLayout(mixedSectionBoard, snapshot);
+  const secRegions = mixedLayout.regions.filter((r) => ["new1", "old2", "old1"].includes(r.workspace.id));
+  assert.equal(secRegions.length, 3);
+  for (let i = 0; i < secRegions.length; i++) {
+    for (let j = i + 1; j < secRegions.length; j++) {
+      assert.equal(
+        rectsIntersect(secRegions[i].rect, secRegions[j].rect),
+        false,
+        `section workspaces ${secRegions[i].workspace.id} and ${secRegions[j].workspace.id} must not overlap`,
+      );
+    }
+  }
+  const lockedTop = secRegions.find((r) => r.workspace.id === "new1")!;
+  const lockedBelow = secRegions.find((r) => r.workspace.id === "old2")!;
+  assert.ok(
+    lockedBelow.rect.y >= lockedTop.rect.y + lockedTop.rect.h + G.regionGap,
+    "lower locked workspace shifts down cleanly by G.regionGap when upper locked workspace grows taller",
+  );
+  const mixSec = mixedLayout.sections.find((s) => s.section.id === "sec_mix")!;
+  for (const reg of secRegions) {
+    assert.ok(
+      reg.rect.x >= mixSec.rect.x &&
+        reg.rect.y >= mixSec.rect.y &&
+        reg.rect.x + reg.rect.w <= mixSec.rect.x + mixSec.rect.w &&
+        reg.rect.y + reg.rect.h <= mixSec.rect.y + mixSec.rect.h,
+      `section frame wraps member ${reg.workspace.id}`,
+    );
+  }
 }
 
 console.log("layout tests passed");

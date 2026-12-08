@@ -82,7 +82,15 @@ export function workerTools(session: WorkerSession): AgentToolDefinition[] {
         const now = new Date().toISOString();
         const card: Card = {
           ...input, id, workspaceId, agentId, createdBy: actor, source: "auto",
-          url: input.url ?? null, done: false, pos: defaultCardPos(board, workspaceId),
+          url: input.url ?? null,
+          done: false,
+          pos: defaultCardPos(board, workspaceId, {
+            kind: input.kind,
+            title: input.title ?? null,
+            text: input.text,
+            url: input.url ?? null,
+            filePath: input.filePath ?? null,
+          }),
           createdAt: now, updatedAt: now,
         };
         return { ...board, cards: [...board.cards, card] };

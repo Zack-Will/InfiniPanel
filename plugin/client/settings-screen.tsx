@@ -26,9 +26,10 @@ import {
   type SidecarLookback,
   type SidecarScope,
   type SidecarTrigger,
+  type UiLanguage,
   type UnmanagedAgentPolicy,
 } from "../shared/orchestration";
-import { useLang } from "./i18n";
+import { setUiLanguageLocal, useLang } from "./i18n";
 import { withAlpha } from "./theme-tokens";
 import { webCursor } from "./web";
 
@@ -150,6 +151,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
 
   useEffect(() => {
     if (!readyValues) return;
+    setUiLanguageLocal(readyValues.language);
     setPromptDraft(readyValues.sidecar.promptTemplate);
     setModelDraft(readyValues.sidecar.model);
     setWebhookDraft(readyValues.sidecar.outputs.webhookUrl);
@@ -190,6 +192,32 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
       style={{ flex: 1, backgroundColor: c.surface0 }}
       contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: 18, maxWidth: 820 }}
     >
+      <SettingsSection title={L("Display Language", "界面语言")}>
+        <SettingsCard>
+          <SettingsSelect<UiLanguage>
+            label={L("InfiniPanel Language", "InfiniPanel 语言")}
+            hint={L("Switch between Simplified Chinese and English without changing Paseo's global locale", "在简体中文与英文之间一键切换，无需修改 Paseo 全局语言")}
+            value={values.language}
+            options={[
+              { label: L("Follow Paseo (Auto)", "跟随 Paseo（自动）"), value: "auto" },
+              { label: "简体中文 (Chinese)", value: "zh-CN" },
+              { label: "English", value: "en" },
+            ]}
+            onValueChange={(language) => {
+              setUiLanguageLocal(language);
+              void commit(
+                { ...values, language },
+                language === "zh-CN"
+                  ? "界面语言已切换为简体中文"
+                  : language === "en"
+                    ? "Language switched to English"
+                    : L("Following Paseo language", "已恢复跟随 Paseo 语言"),
+              );
+            }}
+          />
+        </SettingsCard>
+      </SettingsSection>
+
       <SettingsSection
         title={L("Global Master Permissions", "Master 全局权限")}
         info={
@@ -443,6 +471,7 @@ export function ProjectSettingsModal({
   projectName,
   onClose,
   onChanged,
+  onOpenGlobalSettings,
 }: {
   open: boolean;
   theme: PluginTheme;
@@ -450,6 +479,7 @@ export function ProjectSettingsModal({
   projectName: string;
   onClose(): void;
   onChanged?(): void;
+  onOpenGlobalSettings?(): void;
 }) {
   const c = theme.colors;
   const { L } = useLang();
@@ -615,12 +645,109 @@ export function ProjectSettingsModal({
                   );
                 })}
               </View>
-              <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
-                {L(
-                  "Full patrol trigger policies, prompt templates, and webhooks are in Paseo Settings → Plugins → InfiniPanel.",
-                  "更完整的巡检触发策略、Prompt 模板与 Webhook 位于 Paseo 的「设置 → 插件 → InfiniPanel」。",
-                )}
-              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  padding: 10,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  backgroundColor: c.surface0,
+                }}
+              >
+                <Text style={{ color: c.foregroundMuted, fontSize: 11.5, lineHeight: 16, flex: 1 }}>
+                  {L(
+                    "Full patrol trigger policies, prompt templates, and webhooks live in Global Plugin Settings.",
+                    "更完整的巡检触发策略、Prompt 模板与 Webhook 位于全局插件设置。",
+                  )}
+                </Text>
+                {onOpenGlobalSettings ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      onClose();
+                      onOpenGlobalSettings();
+                    }}
+                    style={(state) => {
+                      const hovered = (state as { hovered?: boolean }).hovered === true;
+                      return [
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: withAlpha(c.accent, 0.55),
+                          backgroundColor: hovered ? withAlpha(c.accent, 0.2) : withAlpha(c.accent, 0.12),
+                        },
+                        webCursor("pointer"),
+                      ];
+                    }}
+                  >
+                    <Text style={{ color: c.accent, fontSize: 12, fontWeight: "600" }}>{L("Global settings", "打开全局设置")}</Text>
+                    <Icon name="ArrowUpRight" size={12.5} color={c.accent} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+
+            <View style={{ height: 1, backgroundColor: c.border }} />
+
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="Globe" size={14} color={c.accent} />
+                <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>{L("Display Language", "界面语言")}</Text>
+              </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: c.surface0,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    { value: "auto", label: L("Auto", "跟随") },
+                    { value: "zh-CN", label: "中文" },
+                    { value: "en", label: "EN" },
+                  ] as const
+                ).map((opt) => {
+                  const active = state.values.language === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      accessibilityRole="button"
+                      onPress={() => {
+                        setUiLanguageLocal(opt.value);
+                        void updateOverride((base) => ({ ...base, language: opt.value }));
+                      }}
+                      style={[
+                        {
+                          paddingHorizontal: 9,
+                          paddingVertical: 4,
+                          borderRadius: 6,
+                          backgroundColor: active ? c.accent : "transparent",
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Text style={{ color: active ? c.accentForeground : c.foregroundMuted, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
 
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>

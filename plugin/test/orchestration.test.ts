@@ -11,6 +11,7 @@ import { getOrCreateBoard, readStoredBoard, saveBoard } from "../server/store";
 import { injectCanvasTools, allTools } from "../server/tools";
 import { defaultMasterModel, startMaster, masterStatus, MASTER_SYSTEM_PROMPT } from "../server/master";
 import { levelReader } from "../server/orchestration";
+import { CARD_GAP, estimateCardSize } from "../shared/card-layout";
 import { LABELS, TOOL_LEVELS, CONTROL_WORKSPACE_TITLE, type Level } from "../shared/orchestration";
 
 let passed = 0;
@@ -207,9 +208,9 @@ try {
     const r = ok(await call("canvas_card_create", { kind: "note", text: "第一张" }));
     freeCard = r.card.id;
     assert.equal(r.card.workspaceId, null);
-    assert.deepEqual(r.card.pos, { x: 0, y: 234 });
+    assert.deepEqual(r.card.pos, { x: 0, y: 316 });
     const r2 = ok(await call("canvas_card_create", { kind: "todo", text: "第二张" }));
-    assert.deepEqual(r2.card.pos, { x: 0, y: 354 });
+    assert.deepEqual(r2.card.pos, { x: 0, y: 316 + estimateCardSize(r.card).h + CARD_GAP });
     const board = (await readStoredBoard(PROJECT.projectId))!.board;
     const entry = board.log.at(-1)!;
     assert.equal(entry.actor, `agent:${masterId}`);
@@ -221,7 +222,7 @@ try {
     assert.deepEqual(r.card.pos, { x: 5, y: 6 });
     assert.equal(r.card.agentId, mainA.id);
     const r2 = ok(await call("canvas_card_create", { kind: "note", text: "region default", workspaceId: wsA.id }));
-    assert.deepEqual(r2.card.pos, { x: 0, y: 120 }, "skips the slot taken by the card at (5,6)");
+    assert.deepEqual(r2.card.pos, { x: 0, y: 6 + estimateCardSize(r.card).h + CARD_GAP }, "skips the slot taken by the card at (5,6)");
     err(await call("canvas_card_create", { kind: "link", text: "no url" }), /url/);
     err(await call("canvas_card_create", { kind: "note", text: "x", workspaceId: otherWs.id }), /不在本项目/);
     err(await call("canvas_card_create", { kind: "note", text: "x", workspaceId: wsOld.id }), /导入/);

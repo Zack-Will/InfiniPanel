@@ -25,7 +25,7 @@ import type { Point } from "../shared/model";
 import { useLang } from "./i18n";
 import type { Rect } from "./layout";
 import { withAlpha } from "./theme-tokens";
-import { attachWebImageDrop, attachWheelListener, dotGridStyle, webCursor, webGlass, webShadow } from "./web";
+import { attachWebContextMenu, attachWebImageDrop, attachWheelListener, dotGridStyle, elementRelativePoint, webCursor, webGlass, webShadow } from "./web";
 
 export type ZoomLevel = "far" | "mid" | "near";
 export type CanvasToolMode = "pan" | "select";
@@ -87,6 +87,8 @@ export interface ViewportHandle {
   zoomTo(scale: number): void;
   /** Window (page) coordinates -> world coordinates, or null when outside the viewport. */
   pageToWorld(pageX: number, pageY: number): Point | null;
+  /** Viewport client coordinates (web DOM events) -> local screen & world coordinates. */
+  clientToCanvas(clientX: number, clientY: number): { screen: Point; world: Point } | null;
   /** World point at the center of the viewport. */
   centerWorld(): Point;
   /** Current viewport dimensions in CSS px. */
@@ -105,12 +107,19 @@ interface Props {
   onViewChange?(view: ViewState): void;
   /** Called when the user clicks/taps empty canvas background without dragging. */
   onBackgroundTap?(): void;
+  /** Called when the user right-clicks anywhere on the canvas viewport (web). */
+  onContextMenu?(info: { screen: Point; world: Point }): void;
   /** Called when a marquee drag finishes in select mode (or Shift+drag on web). */
   onMarqueeSelect?(worldRect: Rect): void;
   /** Enables external desktop/browser image drag-and-drop onto the canvas on web. */
   imageDropEnabled?: boolean;
   /** Called when image files are dropped onto the canvas, with exact canvas world coordinates. */
   onImageDrop?(files: readonly unknown[], worldPoint: Point): void;
+}
+
+function isPrimaryPointer(e: GestureResponderEvent): boolean {
+  const btn = (e.nativeEvent as unknown as { button?: number }).button;
+  return btn === undefined || btn === 0;
 }
 
 function clampScale(s: number) {
@@ -133,6 +142,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
     onScale,
     onViewChange,
     onBackgroundTap,
+    onContextMenu,
     onMarqueeSelect,
     imageDropEnabled = false,
     onImageDrop,
@@ -162,6 +172,8 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   toolModeRef.current = toolMode;
   const onBackgroundTapRef = useRef(onBackgroundTap);
   onBackgroundTapRef.current = onBackgroundTap;
+  const onContextMenuRef = useRef(onContextMenu);
+  onContextMenuRef.current = onContextMenu;
   const onMarqueeRef = useRef(onMarqueeSelect);
   onMarqueeRef.current = onMarqueeSelect;
   const onImageDropRef = useRef(onImageDrop);
@@ -262,6 +274,15 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         const v = view.current;
         return { x: (sx - v.x) / v.scale, y: (sy - v.y) / v.scale };
       },
+      clientToCanvas: (clientX, clientY) => {
+        const local = elementRelativePoint(container.current, clientX, clientY);
+        const screen = local ?? { x: clientX - origin.current.x, y: clientY - origin.current.y };
+        const v = view.current;
+        return {
+          screen,
+          world: { x: (screen.x - v.x) / v.scale, y: (screen.y - v.y) / v.scale },
+        };
+      },
       centerWorld: () => {
         const v = view.current;
         return { x: (size.current.w / 2 - v.x) / v.scale, y: (size.current.h / 2 - v.y) / v.scale };
@@ -299,8 +320,9 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const responder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponder: (e: GestureResponderEvent) => isPrimaryPointer(e),
         onMoveShouldSetPanResponderCapture: (e: GestureResponderEvent, g: PanResponderGestureState) =>
+          isPrimaryPointer(e) &&
           !elementActive.current &&
           (e.nativeEvent.touches.length >= 2 || Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
         onPanResponderGrant: (e) => {
@@ -399,6 +421,17 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
       onZoom: (factor, x, y) => zoomAt(factor, x, y),
     });
   }, [api, zoomAt]);
+
+  // Web right-click context menu on the canvas viewport (DOM logic isolated in client/web.ts).
+  useEffect(() => {
+    return attachWebContextMenu(container.current, ({ localX, localY }) => {
+      const v = view.current;
+      onContextMenuRef.current?.({
+        screen: { x: localX, y: localY },
+        world: { x: (localX - v.x) / v.scale, y: (localY - v.y) / v.scale },
+      });
+    });
+  }, []);
 
   // Web external image file drag-and-drop onto canvas (DOM logic isolated in client/web.ts).
   useEffect(() => {
@@ -608,9 +641,9 @@ export function useDraggable(options: {
       s.mode = "pending";
     };
     return PanResponder.create({
-      onStartShouldSetPanResponder: () => opts.current.enabled || Boolean(opts.current.onTap),
-      onMoveShouldSetPanResponder: (_e, g) =>
-        opts.current.enabled && (Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
+      onStartShouldSetPanResponder: (e) => isPrimaryPointer(e) && (opts.current.enabled || Boolean(opts.current.onTap)),
+      onMoveShouldSetPanResponder: (e, g) =>
+        isPrimaryPointer(e) && opts.current.enabled && (Math.abs(g.dx) > MOVE_SLOP || Math.abs(g.dy) > MOVE_SLOP),
       onPanResponderGrant: () => {
         const s = state.current;
         s.mode = "pending";

@@ -326,6 +326,7 @@ export function OutlineView({
                 <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>
                   {ws.name}
                 </Text>
+                {region.locked ? <Icon name="Lock" size={12} color={c.foregroundMuted} /> : null}
                 <Text style={{ color: c.foregroundMuted, fontSize: 11.5 }}>
                   {ws.archived ? L("Archived", "已归档") : bucketLabel(ws.status, isZh)}
                 </Text>
@@ -455,6 +456,7 @@ function OutlineImageRow({
           </Text>
         ) : null}
       </View>
+      {card.locked ? <Icon name="Lock" size={12} color={c.foregroundMuted} /> : null}
       <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
     </Pressable>
   );
@@ -509,6 +511,7 @@ function OutlineCardRow({
           ) : (
             <View style={{ flex: 1 }} />
           )}
+          {card.locked ? <Icon name="Lock" size={12} color={c.foregroundMuted} /> : null}
           <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
         </View>
         {card.text.trim() ? (
@@ -577,6 +580,7 @@ function OutlineCardRow({
         {card.title ? `${card.title} · ` : ""}
         {card.text || card.filePath || card.url || L("(Empty card)", "（空卡片）")}
       </Text>
+      {card.locked ? <Icon name="Lock" size={12} color={c.foregroundMuted} /> : null}
       <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>{meta.label}</Text>
     </Pressable>
   );

@@ -33,6 +33,7 @@ interface DomElementLike {
   addEventListener?: (type: string, fn: (e: never) => void, opts?: unknown) => void;
   removeEventListener?: (type: string, fn: (e: never) => void, opts?: unknown) => void;
   getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+  contains?: (target: unknown) => boolean;
   setPointerCapture?: (pointerId: number) => void;
   releasePointerCapture?: (pointerId: number) => void;
 }
@@ -912,4 +913,96 @@ export function pickWebImageFiles(options?: { multiple?: boolean }): Promise<unk
     input.oncancel = () => finish([]);
     input.click();
   });
+}
+
+interface ContextMenuEventLike {
+  clientX?: number;
+  clientY?: number;
+  target?: { tagName?: string; isContentEditable?: boolean } | null;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+
+export interface WebContextMenuPoint {
+  clientX: number;
+  clientY: number;
+  localX: number;
+  localY: number;
+}
+
+/**
+ * Computes coordinates relative to a RN-Web View node's bounding box from viewport clientX/clientY.
+ * Returns null on non-web platforms or when the node is unmounted.
+ */
+export function elementRelativePoint(node: unknown, clientX: number, clientY: number): { x: number; y: number } | null {
+  if (Platform.OS !== "web") return null;
+  const el = node as DomElementLike | null;
+  const box = el?.getBoundingClientRect?.();
+  if (!box) return null;
+  return { x: clientX - box.left, y: clientY - box.top };
+}
+
+/**
+ * Attaches a right-click (`contextmenu`) listener onto a RN-Web View node.
+ * Leaves native browser context menus untouched inside editable inputs/textareas.
+ * Returns a no-op cleanup on iOS / Android.
+ */
+export function attachWebContextMenu(
+  node: unknown,
+  onContextMenu: (point: WebContextMenuPoint) => void,
+  options?: { stopPropagation?: boolean; allowEditable?: boolean },
+): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const el = node as DomElementLike | null;
+  if (!el?.addEventListener) return () => {};
+
+  const handle = (ev: ContextMenuEventLike) => {
+    if (!options?.allowEditable && isEditableTarget(ev.target)) return;
+    ev.preventDefault?.();
+    if (options?.stopPropagation) ev.stopPropagation?.();
+    const box = el.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const clientX = ev.clientX ?? box.left;
+    const clientY = ev.clientY ?? box.top;
+    onContextMenu({
+      clientX,
+      clientY,
+      localX: clientX - box.left,
+      localY: clientY - box.top,
+    });
+  };
+
+  el.addEventListener("contextmenu", handle as (e: never) => void);
+  return () => el.removeEventListener?.("contextmenu", handle as (e: never) => void);
+}
+
+/**
+ * Calls `onOutside` whenever a pointer presses outside `node` (or the window blurs) on web.
+ * Lets floating context menus dismiss cleanly without blocking right-clicks on other canvas targets.
+ */
+export function attachWebOutsidePointerDown(node: unknown, onOutside: () => void): () => void {
+  if (Platform.OS !== "web") return () => {};
+  const g = globalThis as unknown as {
+    PointerEvent?: unknown;
+    window?: {
+      addEventListener?: (type: string, fn: (e: never) => void, opts?: unknown) => void;
+      removeEventListener?: (type: string, fn: (e: never) => void, opts?: unknown) => void;
+    };
+  };
+  const win = g.window;
+  if (!win?.addEventListener) return () => {};
+
+  const el = node as DomElementLike | null;
+  const downEvent = typeof g.PointerEvent !== "undefined" ? "pointerdown" : "mousedown";
+  const onDown = (ev: { target?: unknown }) => {
+    if (el?.contains && ev.target && el.contains(ev.target)) return;
+    onOutside();
+  };
+  const onBlur = () => onOutside();
+
+  win.addEventListener(downEvent, onDown as (e: never) => void, true);
+  win.addEventListener("blur", onBlur as (e: never) => void);
+  return () => {
+    win.removeEventListener?.(downEvent, onDown as (e: never) => void, true);
+    win.removeEventListener?.("blur", onBlur as (e: never) => void);
+  };
 }

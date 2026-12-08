@@ -9,6 +9,11 @@ import { prefsGetRpc } from "./shared/model";
 
 export default function contribute(client: PluginClientContext) {
   const openScreen = client.openScreen.bind(client);
+  const openGlobalSettings = () => {
+    if (typeof client.openSettings === "function") {
+      client.openSettings("infinipanel-settings");
+    }
+  };
 
   function InfiniPanelItem({ currentScreen, openScreen: open }: PluginSidebarItemProps) {
     const getPrefs = useRpc(prefsGetRpc);
@@ -21,11 +26,11 @@ export default function contribute(client: PluginClientContext) {
   }
 
   const cleanups = [
-    client.addScreen({ id: "home", title: messages.message("appName"), Component: createHomeScreen(openScreen) }),
+    client.addScreen({ id: "home", title: messages.message("appName"), Component: createHomeScreen(openScreen, openGlobalSettings) }),
     client.addScreen({
       id: "board",
       title: (params) => (params.name ? messages.message("boardTitleProject", { name: params.name }) : messages.message("boardTitle")),
-      Component: createBoardScreen(openScreen),
+      Component: createBoardScreen(openScreen, openGlobalSettings),
     }),
     client.addSettingsScreen({
       id: "infinipanel-settings",
@@ -53,6 +58,14 @@ export default function contribute(client: PluginClientContext) {
           screenId: "board",
           params: { projectId: ctx.workspace.projectId, name: ctx.workspace.projectDisplayName },
         }),
+    }),
+    client.addCommandCenterItem({
+      id: "open-settings",
+      title: messages.message("openSettingsCommand"),
+      icon: "Settings",
+      keywords: ["settings", "设置", "全局设置", "infinipanel", "sidecar", "master"],
+      context: "global",
+      onSelect: (ctx) => ctx.openSettings("infinipanel-settings"),
     }),
   ];
   return () => {

@@ -4,8 +4,30 @@
  * Switching Settings -> Language in Paseo updates every mounted InfiniPanel view live.
  */
 
-import { defineTranslations, useTranslation } from "@getpaseo/plugin/client";
+import { defineTranslations, useSettings, useTranslation } from "@getpaseo/plugin/client";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { CardColor, CardKind, WorkspaceStatus } from "../shared/model";
+import { orchestrationSettings, type UiLanguage } from "../shared/orchestration";
+
+export type { UiLanguage };
+
+let languagePreference: UiLanguage = "auto";
+const languageListeners = new Set<() => void>();
+
+export function getUiLanguage(): UiLanguage {
+  return languagePreference;
+}
+
+export function setUiLanguageLocal(next: UiLanguage): void {
+  if (languagePreference === next) return;
+  languagePreference = next;
+  for (const listener of languageListeners) listener();
+}
+
+function subscribeLanguage(listener: () => void): () => void {
+  languageListeners.add(listener);
+  return () => languageListeners.delete(listener);
+}
 
 export const messages = defineTranslations({
   resources: {
@@ -15,6 +37,7 @@ export const messages = defineTranslations({
       boardTitleProject: "{{name}} · Canvas",
       openCommand: "Open InfiniPanel",
       openProjectCommand: "Open current project in InfiniPanel",
+      openSettingsCommand: "InfiniPanel: Open global settings",
     },
     "zh-CN": {
       appName: "InfiniPanel",
@@ -22,18 +45,61 @@ export const messages = defineTranslations({
       boardTitleProject: "{{name}} · 画布",
       openCommand: "打开 InfiniPanel",
       openProjectCommand: "在画布中查看当前项目",
+      openSettingsCommand: "InfiniPanel：打开全局设置",
     },
   },
 });
 
-export function useLang(): { locale: string; isZh: boolean; L: <T>(en: T, zh: T) => T } {
-  const { locale } = useTranslation(messages);
-  const isZh = locale.toLowerCase().startsWith("zh");
+/**
+ * Resolves the active plugin language (`en` or `zh-CN`), preferring the user's explicit
+ * InfiniPanel language setting and falling back to Paseo's host locale when set to `auto`.
+ */
+export function resolveIsZh(preference: UiLanguage, hostLocale: string): boolean {
+  if (preference === "zh-CN") return true;
+  if (preference === "en") return false;
+  return hostLocale.toLowerCase().startsWith("zh");
+}
+
+export function useLang(): { locale: string; preference: UiLanguage; isZh: boolean; L: <T>(en: T, zh: T) => T } {
+  const { locale: hostLocale } = useTranslation(messages);
+  const preference = useSyncExternalStore(subscribeLanguage, getUiLanguage, getUiLanguage);
+  const isZh = resolveIsZh(preference, hostLocale);
+  const locale = preference === "auto" ? hostLocale : preference;
   return {
     locale,
+    preference,
     isZh,
     L: <T,>(en: T, zh: T): T => (isZh ? zh : en),
   };
+}
+
+/**
+ * Syncs the in-memory UI language store with host-persisted `orchestrationSettings`
+ * and returns a 0-latency setter that updates every mounted view immediately and persists to Paseo.
+ */
+export function useLanguageControl(): {
+  preference: UiLanguage;
+  setLanguage(next: UiLanguage): Promise<boolean>;
+} {
+  const settings = useSettings(orchestrationSettings);
+  const preference = useSyncExternalStore(subscribeLanguage, getUiLanguage, getUiLanguage);
+  const savedLanguage = settings.status === "ready" ? settings.values.language : null;
+
+  useEffect(() => {
+    if (savedLanguage) setUiLanguageLocal(savedLanguage);
+  }, [savedLanguage]);
+
+  const setLanguage = useCallback(
+    async (next: UiLanguage): Promise<boolean> => {
+      setUiLanguageLocal(next);
+      if (settings.status !== "ready") return true;
+      if (settings.values.language === next) return true;
+      return settings.save({ ...settings.values, language: next }, settings.revision);
+    },
+    [settings],
+  );
+
+  return { preference, setLanguage };
 }
 
 export function bucketLabel(status: WorkspaceStatus, isZh: boolean): string {

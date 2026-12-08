@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PanResponder, Platform, Pressable, Text, View } from "react-native";
 import type { CardColor } from "../shared/model";
 import { swatchLabel, useLang } from "./i18n";
@@ -24,10 +24,16 @@ export function CardResizeHandle({
   aspectRatio,
   chromeWidth = 0,
   chromeHeight = 0,
+  minWidth = CARD_MIN_W,
+  minHeight = CARD_MIN_H,
   maxWidth = CARD_MAX_W,
   maxHeight = CARD_MAX_H,
+  large = false,
+  subtle = false,
+  label,
   onPreview,
   onCommit,
+  onDoubleClick,
 }: {
   theme: PluginTheme;
   width: number;
@@ -36,10 +42,18 @@ export function CardResizeHandle({
   aspectRatio?: number | null;
   chromeWidth?: number;
   chromeHeight?: number;
+  minWidth?: number;
+  minHeight?: number;
   maxWidth?: number;
   maxHeight?: number;
+  /** Larger grip for far zoom or workspace corners. */
+  large?: boolean;
+  /** Quiet resting appearance until hovered (used for always-available workspace resize corner). */
+  subtle?: boolean;
+  label?: string;
   onPreview(size: { w: number; h: number } | null): void;
   onCommit(size: { w: number; h: number }): void;
+  onDoubleClick?(): void;
 }) {
   const c = theme.colors;
   const { L } = useLang();
@@ -49,31 +63,32 @@ export function CardResizeHandle({
   viewportRef.current = viewport;
   const sizeRef = useRef({ w: width, h: height });
   sizeRef.current = { w: width, h: height };
-  const limitsRef = useRef({ aspectRatio, chromeWidth, chromeHeight, maxWidth, maxHeight });
-  limitsRef.current = { aspectRatio, chromeWidth, chromeHeight, maxWidth, maxHeight };
+  const limitsRef = useRef({ aspectRatio, chromeWidth, chromeHeight, minWidth, minHeight, maxWidth, maxHeight });
+  limitsRef.current = { aspectRatio, chromeWidth, chromeHeight, minWidth, minHeight, maxWidth, maxHeight };
   const start = useRef({ w: width, h: height });
   const latest = useRef({ w: width, h: height });
-  const callbacks = useRef({ onPreview, onCommit });
-  callbacks.current = { onPreview, onCommit };
+  const callbacks = useRef({ onPreview, onCommit, onDoubleClick });
+  callbacks.current = { onPreview, onCommit, onDoubleClick };
+  const [hovered, setHovered] = useState(false);
 
   const clampSize = (w: number, h: number) => {
     const lim = limitsRef.current;
     if (lim.aspectRatio && lim.aspectRatio > 0) {
-      let nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round(w)));
+      let nextW = Math.max(lim.minWidth, Math.min(lim.maxWidth, Math.round(w)));
       let imgH = (nextW - lim.chromeWidth) / lim.aspectRatio;
       let nextH = Math.round(imgH + lim.chromeHeight);
       if (nextH > lim.maxHeight) {
         nextH = lim.maxHeight;
-        nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
-      } else if (nextH < CARD_MIN_H) {
-        nextH = CARD_MIN_H;
-        nextW = Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
+        nextW = Math.max(lim.minWidth, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
+      } else if (nextH < lim.minHeight) {
+        nextH = lim.minHeight;
+        nextW = Math.max(lim.minWidth, Math.min(lim.maxWidth, Math.round((nextH - lim.chromeHeight) * lim.aspectRatio + lim.chromeWidth)));
       }
       return { w: nextW, h: nextH };
     }
     return {
-      w: Math.max(CARD_MIN_W, Math.min(lim.maxWidth, Math.round(w))),
-      h: Math.max(CARD_MIN_H, Math.min(lim.maxHeight, Math.round(h))),
+      w: Math.max(lim.minWidth, Math.min(lim.maxWidth, Math.round(w))),
+      h: Math.max(lim.minHeight, Math.min(lim.maxHeight, Math.round(h))),
     };
   };
 
@@ -137,27 +152,36 @@ export function CardResizeHandle({
             callbacks.current.onCommit(latest.current);
           }
         },
+        onHoverChange: setHovered,
+        onDoubleClick: () => callbacks.current.onDoubleClick?.(),
       }),
     [],
   );
+
+  const boxSize = large ? 24 : 18;
+  const glyphSize = large ? 8 : 6;
+  const offset = large ? -6 : -5;
+  const activeBorder = subtle && !hovered ? withAlpha(c.foregroundMuted, 0.5) : c.accent;
+  const activeBg = subtle && !hovered ? withAlpha(c.surface0, 0.85) : c.surface0;
 
   return (
     <View
       ref={handleRef}
       {...responder.panHandlers}
       accessibilityRole="adjustable"
-      accessibilityLabel={L("Drag to resize card", "拖动调整卡片大小")}
+      accessibilityLabel={label ?? L("Drag to resize card", "拖动调整卡片大小")}
       style={[
         {
           position: "absolute",
-          right: -5,
-          bottom: -5,
-          width: 18,
-          height: 18,
-          borderRadius: 6,
+          right: offset,
+          bottom: offset,
+          width: boxSize,
+          height: boxSize,
+          borderRadius: large ? 7 : 6,
           borderWidth: 1.5,
-          borderColor: c.accent,
-          backgroundColor: c.surface0,
+          borderColor: activeBorder,
+          backgroundColor: activeBg,
+          opacity: subtle && !hovered ? 0.6 : 1,
           alignItems: "center",
           justifyContent: "center",
           zIndex: 42,
@@ -168,11 +192,11 @@ export function CardResizeHandle({
       <View
         pointerEvents="none"
         style={{
-          width: 6,
-          height: 6,
-          borderRightWidth: 1.5,
-          borderBottomWidth: 1.5,
-          borderColor: c.accent,
+          width: glyphSize,
+          height: glyphSize,
+          borderRightWidth: large ? 2 : 1.5,
+          borderBottomWidth: large ? 2 : 1.5,
+          borderColor: activeBorder,
           borderBottomRightRadius: 1,
         }}
       />
