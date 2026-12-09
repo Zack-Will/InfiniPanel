@@ -94,6 +94,8 @@ export interface ViewportHandle {
   centerWorld(): Point;
   /** Current viewport dimensions in CSS px. */
   viewportSize(): { w: number; h: number };
+  /** Underlying 1:1 world-coordinate content View ref (used on web for WYSIWYG canvas snapshots). */
+  worldNode(): unknown;
 }
 
 interface Props {
@@ -163,6 +165,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
   const size = useRef({ w: 1, h: 1 });
   const origin = useRef({ x: 0, y: 0 });
   const container = useRef<View>(null);
+  const worldContent = useRef<View>(null);
   const level = useRef<ZoomLevel>(zoomLevelOf(0.85));
   const elementActive = useRef(false);
   const measured = useRef(false);
@@ -293,6 +296,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
         return { x: (size.current.w / 2 - v.x) / v.scale, y: (size.current.h / 2 - v.y) / v.scale };
       },
       viewportSize: () => ({ ...size.current }),
+      worldNode: () => worldContent.current,
     }),
     [apply, zoomAt, fitNow],
   );
@@ -498,6 +502,7 @@ export const Viewport = forwardRef<ViewportHandle, Props>(function Viewport(
           }}
         >
           <View
+            ref={worldContent}
             pointerEvents="box-none"
             style={{
               position: "absolute",

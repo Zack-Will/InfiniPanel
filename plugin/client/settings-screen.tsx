@@ -16,12 +16,14 @@ import {
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  DEFAULT_MASTER_PROMPT,
   effectiveProjectOrchestration,
   LEVEL_META,
   levelAtLeast,
   LEVELS,
   orchestrationSettings,
   type Level,
+  type MasterCallbackMode,
   type OrchestrationSettings,
   type SidecarLookback,
   type SidecarScope,
@@ -145,6 +147,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
   const { L } = useLang();
   const toast = useToast();
   const state = useSettings(orchestrationSettings);
+  const [masterPromptDraft, setMasterPromptDraft] = useState("");
   const [promptDraft, setPromptDraft] = useState("");
   const [modelDraft, setModelDraft] = useState("");
   const [webhookDraft, setWebhookDraft] = useState("");
@@ -155,6 +158,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
     if (!readyValues) return;
     setUiLanguageLocal(readyValues.language);
     setWheelModeLocal(readyValues.wheelMode);
+    setMasterPromptDraft(readyValues.masterPrompt);
     setPromptDraft(readyValues.sidecar.promptTemplate);
     setModelDraft(readyValues.sidecar.model);
     setWebhookDraft(readyValues.sidecar.outputs.webhookUrl);
@@ -260,11 +264,220 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
               }
             />
           </View>
+          <SettingsSelect<MasterCallbackMode>
+            label={L("Auto-Callback to Master", "派发任务自动回传策略")}
+            hint={L(
+              "Automatically relay completed dispatched Main results back to Master via non-interrupting queue (with sibling progress)",
+              "派发出去的 Main 任务完成后通过队列无打断自动把结论摘要与同批兄弟进度回传 Master（失败任务始终立即上报）",
+            )}
+            value={values.masterCallbackMode}
+            options={[
+              { label: L("Smart coalesce (4s burst merge · recommended)", "智能聚合（4 秒突发合并 + 同批进度，推荐）"), value: "coalesce" },
+              { label: L("Wait for all dispatched tasks (barrier)", "全批汇合（等同批派发全部结束后统一唤醒）"), value: "all_done" },
+              { label: L("Immediate per task completion", "单任务完成立即单独回传"), value: "immediate" },
+              { label: L("Off (manual polling only)", "关闭自动回传（仅手动拉取）"), value: "off" },
+            ]}
+            onValueChange={(masterCallbackMode) =>
+              void commit(
+                { ...values, masterCallbackMode },
+                L("Updated global Master auto-callback mode", "已更新全局派发任务自动回传策略"),
+              )
+            }
+          />
+          <SettingsSelect
+            label={L("Default Dispatch Permission Mode (modeId)", "派发任务默认权限模式（modeId）")}
+            hint={L(
+              "Applied when Master dispatches a Main agent without explicitly specifying modeId (e.g. auto for classifier approval)",
+              "Master 派发 Main 且未显式指定 modeId 时默认采用（如 auto 可由分类器自动审权，避免停在人工审批）",
+            )}
+            value={values.defaultDispatchModeId}
+            options={[
+              { label: L("Provider default", "跟随提供方默认"), value: "" },
+              { label: L("auto (classifier auto-review)", "auto（分类器自动审权）"), value: "auto" },
+              { label: L("acceptEdits (auto-accept file edits)", "acceptEdits（自动允许文件编辑）"), value: "acceptEdits" },
+              { label: L("default (manual approval prompts)", "default（常规人工确认）"), value: "default" },
+              { label: L("plan (read-only planning)", "plan（只读规划模式）"), value: "plan" },
+              ...(values.defaultDispatchModeId &&
+              !["", "auto", "acceptEdits", "default", "plan"].includes(values.defaultDispatchModeId)
+                ? [{ label: values.defaultDispatchModeId, value: values.defaultDispatchModeId }]
+                : []),
+            ]}
+            onValueChange={(defaultDispatchModeId) =>
+              void commit(
+                { ...values, defaultDispatchModeId },
+                L("Updated default dispatch permission mode", "已更新派发任务默认权限模式"),
+              )
+            }
+          />
+          <SettingsSelect
+            label={L("Default Dispatch Thinking", "派发任务默认思考档位（thinking）")}
+            hint={L(
+              "Default reasoning effort for Master-dispatched Main agents unless overridden per dispatch",
+              "Master 派发 Main 且未单独指定 thinking 时采用的默认思考深度",
+            )}
+            value={values.defaultDispatchThinking}
+            options={[
+              { label: L("Provider default", "跟随模型默认"), value: "" },
+              { label: L("off", "关闭（off）"), value: "off" },
+              { label: L("low", "轻度（low）"), value: "low" },
+              { label: L("medium", "中等（medium）"), value: "medium" },
+              { label: L("high", "深度（high）"), value: "high" },
+              { label: L("max", "极深（max）"), value: "max" },
+            ]}
+            onValueChange={(defaultDispatchThinking) =>
+              void commit(
+                { ...values, defaultDispatchThinking },
+                L("Updated default dispatch thinking level", "已更新派发任务默认思考档位"),
+              )
+            }
+          />
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection
+        title={L("Master Architecture Playbook", "Master 架构与初始化提示词")}
+        info={
+          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+            {L(
+              "Teaches Master how to organize sections, workspaces, cards, and Master→Main→Sub delegation. Applies immediately to new Masters and existing Masters on next session reopen.",
+              "告诉 Master 如何规划分区、工作区、卡片和主从（Master→Main→Sub）协作；新建 Master 立即生效，已有 Master 下次重连会话时自动热更新。",
+            )}
+          </Text>
+        }
+      >
+        <SettingsCard>
+          <View style={{ padding: 14, gap: 10 }}>
+            <TextInput
+              multiline
+              value={masterPromptDraft}
+              onChangeText={setMasterPromptDraft}
+              placeholder={L("Enter instructions for Master…", "输入 Master 的主从组织规范与初始化提示词…")}
+              placeholderTextColor={c.foregroundMuted}
+              style={{
+                minHeight: 176,
+                maxHeight: 360,
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: masterPromptDraft !== values.masterPrompt ? c.accent : c.border,
+                backgroundColor: c.surface0,
+                color: c.foreground,
+                fontSize: 12.5,
+                lineHeight: 18,
+                textAlignVertical: "top",
+              }}
+            />
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={masterPromptDraft.trim() === DEFAULT_MASTER_PROMPT.trim() && values.masterPrompt.trim() === DEFAULT_MASTER_PROMPT.trim()}
+                onPress={() => {
+                  setMasterPromptDraft(DEFAULT_MASTER_PROMPT);
+                  void commit(
+                    { ...values, masterPrompt: DEFAULT_MASTER_PROMPT },
+                    L("Restored built-in Master playbook", "已恢复内置默认 Master 架构提示词"),
+                  );
+                }}
+                style={[
+                  {
+                    paddingHorizontal: 11,
+                    paddingVertical: 6.5,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                    backgroundColor: c.surface0,
+                    opacity:
+                      masterPromptDraft.trim() === DEFAULT_MASTER_PROMPT.trim() && values.masterPrompt.trim() === DEFAULT_MASTER_PROMPT.trim()
+                        ? 0.42
+                        : 1,
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                <Text style={{ color: c.foreground, fontSize: 12, fontWeight: "500" }}>
+                  {L("Restore built-in default", "恢复内置默认")}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                disabled={masterPromptDraft.trim() === values.masterPrompt.trim() || !masterPromptDraft.trim()}
+                onPress={() =>
+                  void commit(
+                    { ...values, masterPrompt: masterPromptDraft.trim() },
+                    L("Saved global Master playbook", "已保存全局 Master 架构提示词"),
+                  )
+                }
+                style={[
+                  {
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                    backgroundColor: c.accent,
+                    opacity: masterPromptDraft.trim() === values.masterPrompt.trim() || !masterPromptDraft.trim() ? 0.45 : 1,
+                  },
+                  webCursor("pointer"),
+                ]}
+              >
+                <Text style={{ color: c.accentForeground, fontSize: 12.5, fontWeight: "600" }}>
+                  {L("Save playbook", "保存主控提示词")}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         </SettingsCard>
       </SettingsSection>
 
       <SettingsSection title={L("Role Collaboration Policies", "角色协作策略")}>
         <SettingsCard>
+          <SettingsSelect
+            label={L("Max Active Workspaces (Master cap)", "Master 活跃工作区上限")}
+            hint={L(
+              "Hard limit preventing Master from creating fragmented 1-agent workspaces; Master reuses existing domain workspaces instead",
+              "限制 Master 可持续新建的画布活跃工作区总数，触顶后强制引导复用已有领域工作区",
+            )}
+            value={String(values.roles.maxActiveWorkspaces)}
+            options={[
+              { label: L("3 workspaces", "3 个工作区"), value: "3" },
+              { label: L("5 workspaces (recommended)", "5 个工作区（推荐）"), value: "5" },
+              { label: L("8 workspaces", "8 个工作区"), value: "8" },
+              { label: L("12 workspaces", "12 个工作区"), value: "12" },
+              { label: L("Unlimited", "不限制"), value: "0" },
+              ...(!([3, 5, 8, 12, 0] as number[]).includes(values.roles.maxActiveWorkspaces)
+                ? [{ label: String(values.roles.maxActiveWorkspaces), value: String(values.roles.maxActiveWorkspaces) }]
+                : []),
+            ]}
+            onValueChange={(v) =>
+              void commit(
+                { ...values, roles: { ...values.roles, maxActiveWorkspaces: Number(v) } },
+                L("Updated max active workspaces cap", "已更新活跃工作区上限"),
+              )
+            }
+          />
+          <SettingsSelect
+            label={L("Max Concurrent Dispatched Agents", "最大并行派发代理数")}
+            hint={L(
+              "Hard cap on simultaneously running Master-dispatched Main agents to prevent runaway spawning",
+              "限制同时运行的 Master 派发代理数量，避免无止境起代理导致画布和侧栏膨胀",
+            )}
+            value={String(values.roles.maxConcurrentDispatchedAgents)}
+            options={[
+              { label: L("2 concurrent", "2 个并行"), value: "2" },
+              { label: L("3 concurrent", "3 个并行"), value: "3" },
+              { label: L("4 concurrent (recommended)", "4 个并行（推荐）"), value: "4" },
+              { label: L("6 concurrent", "6 个并行"), value: "6" },
+              { label: L("8 concurrent", "8 个并行"), value: "8" },
+              { label: L("Unlimited", "不限制"), value: "0" },
+              ...(!([2, 3, 4, 6, 8, 0] as number[]).includes(values.roles.maxConcurrentDispatchedAgents)
+                ? [{ label: String(values.roles.maxConcurrentDispatchedAgents), value: String(values.roles.maxConcurrentDispatchedAgents) }]
+                : []),
+            ]}
+            onValueChange={(v) =>
+              void commit(
+                { ...values, roles: { ...values.roles, maxConcurrentDispatchedAgents: Number(v) } },
+                L("Updated max concurrent dispatched agents cap", "已更新最大并行派发代理数"),
+              )
+            }
+          />
           <SettingsSelect
             label={L("Max Subagent Depth", "Sub 层级上限")}
             hint={L("Maximum depth for Main agents recursively dispatching Subagents", "控制 Main 递归派发 Sub 的最大深度")}
@@ -496,6 +709,8 @@ export function ProjectSettingsModal({
   onClose,
   onChanged,
   onOpenGlobalSettings,
+  onRealignMaster,
+  masterBusy,
 }: {
   open: boolean;
   theme: PluginTheme;
@@ -504,17 +719,26 @@ export function ProjectSettingsModal({
   onClose(): void;
   onChanged?(): void;
   onOpenGlobalSettings?(): void;
+  onRealignMaster?(): void;
+  masterBusy?: boolean;
 }) {
   const c = theme.colors;
   const { L } = useLang();
   const toast = useToast();
   const state = useSettings(orchestrationSettings);
-
-  if (!open) return null;
+  const [promptEditorOpen, setPromptEditorOpen] = useState(false);
+  const [projectPromptDraft, setProjectPromptDraft] = useState("");
 
   const ready = state.status === "ready";
   const effective = effectiveProjectOrchestration(ready ? state.values : null, projectId);
   const currentOverride = ready ? state.values.projectOverrides?.[projectId] : undefined;
+
+  useEffect(() => {
+    if (!open || !ready) return;
+    setProjectPromptDraft(effective.masterPrompt);
+  }, [open, ready, effective.masterPrompt]);
+
+  if (!open) return null;
 
   const updateOverride = async (
     patch: (base: OrchestrationSettings) => OrchestrationSettings,
@@ -571,6 +795,450 @@ export function ProjectSettingsModal({
                   )
                 }
               />
+              <View style={{ gap: 6, marginTop: 4 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                  <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>
+                    {L("Auto-Callback to Master", "派发任务自动回传")}
+                  </Text>
+                  <Text style={{ color: effective.masterCallbackModeOverridden ? c.statusWarning : c.foregroundMuted, fontSize: 11 }}>
+                    {effective.masterCallbackModeOverridden ? L("Project override", "项目已覆盖") : L("Inheriting global", "继承全局")}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {(
+                    [
+                      { value: "coalesce", label: L("Coalesce", "智能聚合") },
+                      { value: "all_done", label: L("All done", "全批汇合") },
+                      { value: "immediate", label: L("Immediate", "立即回传") },
+                      { value: "off", label: L("Off", "关闭") },
+                    ] as const
+                  ).map((opt) => {
+                    const active = effective.masterCallbackMode === opt.value;
+                    const tint = effective.masterCallbackModeOverridden && active ? c.statusWarning : c.accent;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        accessibilityRole="button"
+                        onPress={() =>
+                          void updateOverride(
+                            (base) => ({
+                              ...base,
+                              projectOverrides: {
+                                ...base.projectOverrides,
+                                [projectId]: {
+                                  ...(base.projectOverrides?.[projectId] ?? {}),
+                                  masterCallbackMode: opt.value,
+                                },
+                              },
+                            }),
+                            L("Updated project auto-callback mode", "已更新本项目自动回传策略"),
+                          )
+                        }
+                        style={[
+                          {
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: active ? tint : c.border,
+                            backgroundColor: active ? withAlpha(tint, 0.16) : c.surface0,
+                          },
+                          webCursor("pointer"),
+                        ]}
+                      >
+                        <Text style={{ color: active ? tint : c.foreground, fontSize: 12, fontWeight: active ? "600" : "500" }}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Guardrails & Default Dispatch Options (per-project overridable) */}
+              <View style={{ gap: 8, paddingTop: 4 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                    {L("Active workspace cap", "活跃工作区上限")}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                    {([3, 5, 8, 12, 0] as const).map((cap) => {
+                      const active = effective.roles.maxActiveWorkspaces === cap;
+                      const isOver = currentOverride?.roles?.maxActiveWorkspaces !== undefined;
+                      const tint = isOver ? c.statusWarning : c.accent;
+                      return (
+                        <Pressable
+                          key={cap}
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void updateOverride(
+                              (base) => ({
+                                ...base,
+                                projectOverrides: {
+                                  ...base.projectOverrides,
+                                  [projectId]: {
+                                    ...(base.projectOverrides?.[projectId] ?? {}),
+                                    roles: { ...(base.projectOverrides?.[projectId]?.roles ?? {}), maxActiveWorkspaces: cap },
+                                  },
+                                },
+                              }),
+                              L("Updated project active workspace cap", "已更新本项目活跃工作区上限"),
+                            )
+                          }
+                          style={[
+                            {
+                              paddingHorizontal: 8.5,
+                              paddingVertical: 4,
+                              borderRadius: 7,
+                              borderWidth: 1,
+                              borderColor: active ? tint : c.border,
+                              backgroundColor: active ? withAlpha(tint, 0.16) : c.surface0,
+                            },
+                            webCursor("pointer"),
+                          ]}
+                        >
+                          <Text style={{ color: active ? tint : c.foreground, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                            {cap === 0 ? L("∞", "不限") : String(cap)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                    {L("Max parallel dispatches", "最大并行派发数")}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                    {([2, 4, 6, 8, 0] as const).map((cap) => {
+                      const active = effective.roles.maxConcurrentDispatchedAgents === cap;
+                      const isOver = currentOverride?.roles?.maxConcurrentDispatchedAgents !== undefined;
+                      const tint = isOver ? c.statusWarning : c.accent;
+                      return (
+                        <Pressable
+                          key={cap}
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void updateOverride(
+                              (base) => ({
+                                ...base,
+                                projectOverrides: {
+                                  ...base.projectOverrides,
+                                  [projectId]: {
+                                    ...(base.projectOverrides?.[projectId] ?? {}),
+                                    roles: { ...(base.projectOverrides?.[projectId]?.roles ?? {}), maxConcurrentDispatchedAgents: cap },
+                                  },
+                                },
+                              }),
+                              L("Updated project max parallel dispatches", "已更新本项目最大并行派发数"),
+                            )
+                          }
+                          style={[
+                            {
+                              paddingHorizontal: 8.5,
+                              paddingVertical: 4,
+                              borderRadius: 7,
+                              borderWidth: 1,
+                              borderColor: active ? tint : c.border,
+                              backgroundColor: active ? withAlpha(tint, 0.16) : c.surface0,
+                            },
+                            webCursor("pointer"),
+                          ]}
+                        >
+                          <Text style={{ color: active ? tint : c.foreground, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                            {cap === 0 ? L("∞", "不限") : String(cap)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                    {L("Default dispatch mode", "默认派发模式")}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                    {(
+                      [
+                        { value: "", label: L("Default", "默认") },
+                        { value: "auto", label: "auto" },
+                        { value: "acceptEdits", label: "acceptEdits" },
+                        { value: "plan", label: "plan" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = effective.defaultDispatchModeId === opt.value;
+                      const isOver = currentOverride?.defaultDispatchModeId !== undefined;
+                      const tint = isOver ? c.statusWarning : c.accent;
+                      return (
+                        <Pressable
+                          key={opt.value || "default"}
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void updateOverride(
+                              (base) => ({
+                                ...base,
+                                projectOverrides: {
+                                  ...base.projectOverrides,
+                                  [projectId]: {
+                                    ...(base.projectOverrides?.[projectId] ?? {}),
+                                    defaultDispatchModeId: opt.value,
+                                  },
+                                },
+                              }),
+                              L("Updated project default dispatch mode", "已更新本项目默认派发权限模式"),
+                            )
+                          }
+                          style={[
+                            {
+                              paddingHorizontal: 8.5,
+                              paddingVertical: 4,
+                              borderRadius: 7,
+                              borderWidth: 1,
+                              borderColor: active ? tint : c.border,
+                              backgroundColor: active ? withAlpha(tint, 0.16) : c.surface0,
+                            },
+                            webCursor("pointer"),
+                          ]}
+                        >
+                          <Text style={{ color: active ? tint : c.foreground, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "500" }}>
+                    {L("Default dispatch thinking", "默认思考档位")}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                    {(
+                      [
+                        { value: "", label: L("Default", "默认") },
+                        { value: "low", label: "low" },
+                        { value: "medium", label: "medium" },
+                        { value: "high", label: "high" },
+                        { value: "max", label: "max" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = effective.defaultDispatchThinking === opt.value;
+                      const isOver = currentOverride?.defaultDispatchThinking !== undefined;
+                      const tint = isOver ? c.statusWarning : c.accent;
+                      return (
+                        <Pressable
+                          key={opt.value || "default"}
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void updateOverride(
+                              (base) => ({
+                                ...base,
+                                projectOverrides: {
+                                  ...base.projectOverrides,
+                                  [projectId]: {
+                                    ...(base.projectOverrides?.[projectId] ?? {}),
+                                    defaultDispatchThinking: opt.value,
+                                  },
+                                },
+                              }),
+                              L("Updated project default dispatch thinking", "已更新本项目默认派发思考档位"),
+                            )
+                          }
+                          style={[
+                            {
+                              paddingHorizontal: 8.5,
+                              paddingVertical: 4,
+                              borderRadius: 7,
+                              borderWidth: 1,
+                              borderColor: active ? tint : c.border,
+                              backgroundColor: active ? withAlpha(tint, 0.16) : c.surface0,
+                            },
+                            webCursor("pointer"),
+                          ]}
+                        >
+                          <Text style={{ color: active ? tint : c.foreground, fontSize: 11.5, fontWeight: active ? "600" : "500" }}>
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              </View>
+            </View>
+
+            <View style={{ height: 1, backgroundColor: c.border }} />
+
+            <View style={{ gap: 8 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                  <Icon name="FileText" size={14} color={c.accent} />
+                  <Text style={{ color: c.foreground, fontSize: 13.5, fontWeight: "600" }}>
+                    {L("Master Architecture Playbook", "本项目 Master 架构提示词")}
+                  </Text>
+                  <View
+                    style={{
+                      paddingHorizontal: 6,
+                      paddingVertical: 1.5,
+                      borderRadius: 6,
+                      backgroundColor: effective.masterPromptOverridden ? withAlpha(c.statusWarning, 0.16) : c.surface0,
+                      borderWidth: 1,
+                      borderColor: effective.masterPromptOverridden ? withAlpha(c.statusWarning, 0.45) : c.border,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: effective.masterPromptOverridden ? c.statusWarning : c.foregroundMuted,
+                        fontSize: 10.5,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {effective.masterPromptOverridden ? L("Overridden", "项目已覆盖") : L("Global", "继承全局")}
+                    </Text>
+                  </View>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  {onRealignMaster ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={masterBusy}
+                      onPress={() => {
+                        onRealignMaster();
+                        onClose();
+                      }}
+                      style={[
+                        {
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 4,
+                          paddingHorizontal: 9,
+                          paddingVertical: 4.5,
+                          borderRadius: 7,
+                          borderWidth: 1,
+                          borderColor: withAlpha(c.accent, 0.55),
+                          backgroundColor: withAlpha(c.accent, 0.14),
+                          opacity: masterBusy ? 0.5 : 1,
+                        },
+                        webCursor(masterBusy ? "default" : "pointer"),
+                      ]}
+                    >
+                      <Icon name="Send" size={11.5} color={c.accent} />
+                      <Text style={{ color: c.accent, fontSize: 11.5, fontWeight: "600" }}>
+                        {masterBusy ? L("Pushing…", "推送中…") : L("Push & realign", "推送并纠偏")}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setPromptEditorOpen((v) => !v)}
+                    style={[
+                      {
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 4,
+                        paddingHorizontal: 9,
+                        paddingVertical: 4.5,
+                        borderRadius: 7,
+                        borderWidth: 1,
+                        borderColor: c.border,
+                        backgroundColor: c.surface0,
+                      },
+                      webCursor("pointer"),
+                    ]}
+                  >
+                    <Text style={{ color: c.foreground, fontSize: 11.5, fontWeight: "500" }}>
+                      {promptEditorOpen ? L("Hide", "收起") : L("Customize", "展开编辑")}
+                    </Text>
+                    <Icon name={promptEditorOpen ? "ChevronDown" : "ChevronRight"} size={12} color={c.foregroundMuted} />
+                  </Pressable>
+                </View>
+              </View>
+              {promptEditorOpen ? (
+                <View style={{ gap: 8 }}>
+                  <TextInput
+                    multiline
+                    value={projectPromptDraft}
+                    onChangeText={setProjectPromptDraft}
+                    placeholder={L("Customize Master prompt for this project…", "为当前项目自定义 Master 架构与组织提示词…")}
+                    placeholderTextColor={c.foregroundMuted}
+                    style={{
+                      minHeight: 140,
+                      maxHeight: 260,
+                      padding: 10,
+                      borderRadius: 9,
+                      borderWidth: 1,
+                      borderColor: projectPromptDraft.trim() !== effective.masterPrompt.trim() ? c.accent : c.border,
+                      backgroundColor: c.surface0,
+                      color: c.foreground,
+                      fontSize: 12,
+                      lineHeight: 17,
+                      textAlignVertical: "top",
+                    }}
+                  />
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    {effective.masterPromptOverridden ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() =>
+                          void updateOverride((base) => {
+                            const prev = base.projectOverrides?.[projectId] ?? {};
+                            const { masterPrompt: _drop, ...rest } = prev;
+                            return {
+                              ...base,
+                              projectOverrides: { ...base.projectOverrides, [projectId]: rest },
+                            };
+                          }, L("Master playbook restored to global default", "已恢复继承全局 Master 提示词"))
+                        }
+                        style={webCursor("pointer")}
+                      >
+                        <Text style={{ color: c.statusWarning, fontSize: 12, fontWeight: "500" }}>
+                          {L("Inherit global prompt", "恢复继承全局")}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Text style={{ color: c.foregroundMuted, fontSize: 11 }}>
+                        {L("Hot-applies on Master's next session open", "保存后在 Master 下次重连会话自动热生效")}
+                      </Text>
+                    )}
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={!projectPromptDraft.trim() || projectPromptDraft.trim() === effective.masterPrompt.trim()}
+                      onPress={() =>
+                        void updateOverride(
+                          (base) => ({
+                            ...base,
+                            projectOverrides: {
+                              ...base.projectOverrides,
+                              [projectId]: {
+                                ...(base.projectOverrides?.[projectId] ?? {}),
+                                masterPrompt: projectPromptDraft.trim(),
+                              },
+                            },
+                          }),
+                          L("Saved project Master playbook override", "已保存本项目 Master 架构提示词覆盖"),
+                        )
+                      }
+                      style={[
+                        {
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                          backgroundColor: c.accent,
+                          opacity: !projectPromptDraft.trim() || projectPromptDraft.trim() === effective.masterPrompt.trim() ? 0.45 : 1,
+                        },
+                        webCursor("pointer"),
+                      ]}
+                    >
+                      <Text style={{ color: c.accentForeground, fontSize: 12, fontWeight: "600" }}>
+                        {L("Save override", "保存项目覆盖")}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </View>
 
             <View style={{ height: 1, backgroundColor: c.border }} />

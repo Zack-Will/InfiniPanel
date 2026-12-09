@@ -85,7 +85,7 @@ export function serialized<T>(key: string, task: () => Promise<T>): Promise<T> {
 
 /** A bounded, project-owned document, with atomic writes and no in-memory copy. */
 export function projectDocument<T>(
-  folder: "inbox" | "sidecar",
+  folder: "inbox" | "sidecar" | "callbacks",
   projectId: string,
   parse: (value: unknown) => T,
   empty: () => T,

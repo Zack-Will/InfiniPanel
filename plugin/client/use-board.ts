@@ -1,8 +1,10 @@
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import { boardEventsSub, snapshotJobGetRpc, snapshotJobSubmitRpc, type BoardEvent } from "../shared/contracts";
+import type { RenderPalette } from "../shared/canvas-render";
 import { useLang } from "./i18n";
-import { boardEventsSub, type BoardEvent } from "../shared/contracts";
+import { captureLiveCanvasDomWeb, rasterizeSvgToPngWeb } from "./web";
 import {
   boardGetRpc,
   boardRevertBatchRpc,
@@ -40,7 +42,18 @@ export interface BoardState {
   refresh(): void;
 }
 
-export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent) => void): BoardState {
+export interface LiveDomCaptureContext {
+  worldNode: unknown;
+  backgroundColor: string;
+  dotColor?: string;
+  palette: RenderPalette;
+}
+
+export function useBoard(
+  projectId: string,
+  onRealtimeEvent?: (event: BoardEvent) => void,
+  getLiveCaptureContext?: () => LiveDomCaptureContext | null,
+): BoardState {
   const { L } = useLang();
   const conflictMsgRef = useRef("");
   conflictMsgRef.current = L("Canvas updated elsewhere — loaded the latest version.", "画布已在别处更新，已载入最新版本");
@@ -49,6 +62,8 @@ export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent
   const revertBoard = useRpc(boardRevertRpc);
   const revertBatchRpc = useRpc(boardRevertBatchRpc);
   const getSnapshot = useRpc(snapshotRpc);
+  const getSnapshotJob = useRpc(snapshotJobGetRpc);
+  const submitSnapshotJob = useRpc(snapshotJobSubmitRpc);
 
   const [stored, setStored] = useState<StoredBoard | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -65,6 +80,8 @@ export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent
   const seenLog = useRef<Set<string>>(new Set());
   const onEventRef = useRef(onRealtimeEvent);
   onEventRef.current = onRealtimeEvent;
+  const captureCtxRef = useRef(getLiveCaptureContext);
+  captureCtxRef.current = getLiveCaptureContext;
 
   const fail = (e: unknown) => setError(String(e instanceof Error ? e.message : e));
 
@@ -137,6 +154,52 @@ export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent
   const handleServerEvent = useCallback(
     (event: BoardEvent) => {
       if (!projectId || event.projectId !== projectId) return;
+      if (event.kind === "snapshot_request" && event.requestId && Platform.OS === "web") {
+        const requestId = event.requestId;
+        void getSnapshotJob({ requestId })
+          .then(async (job) => {
+            if (!job.found || !job.width || !job.height) return;
+            // Prefer true WYSIWYG live UI DOM capture when canvas viewport is mounted and theme matches.
+            const liveCtx = captureCtxRef.current?.() ?? null;
+            if (liveCtx?.worldNode && job.dom) {
+              const reqTheme = job.dom.theme ?? "auto";
+              const themeMatches =
+                reqTheme === "auto" ||
+                (reqTheme === "light" && liveCtx.palette.isLight) ||
+                (reqTheme === "dark" && !liveCtx.palette.isLight);
+              if (themeMatches) {
+                const livePng = await captureLiveCanvasDomWeb(liveCtx.worldNode, {
+                  worldBounds: job.dom.worldBounds,
+                  width: job.width,
+                  height: job.height,
+                  scale: job.dom.scale,
+                  backgroundColor: liveCtx.backgroundColor,
+                  dotColor: liveCtx.dotColor,
+                  showGrid: job.dom.showGrid,
+                  hideControl: job.dom.hideControl,
+                  hideSections: job.dom.scope === "workspace",
+                  redact: job.dom.redact,
+                  rulerLeft: job.dom.rulerLeft,
+                  rulerTop: job.dom.rulerTop,
+                  annotate: job.dom.annotate,
+                  legend: job.dom.legend,
+                  overlaps: job.dom.overlaps,
+                  palette: liveCtx.palette,
+                });
+                if (livePng) {
+                  await submitSnapshotJob({ requestId, pngBase64: livePng.base64, mode: "client_dom" });
+                  return;
+                }
+              }
+            }
+            if (!job.svg) return;
+            const png = await rasterizeSvgToPngWeb(job.svg, job.width, job.height);
+            if (!png) return;
+            await submitSnapshotJob({ requestId, pngBase64: png.base64, mode: "client_svg" });
+          })
+          .catch(() => undefined);
+        return;
+      }
       onEventRef.current?.(event);
       if (event.kind === "board" && pendingSaves.current === 0) {
         const current = storedRef.current;
@@ -156,7 +219,7 @@ export function useBoard(projectId: string, onRealtimeEvent?: (event: BoardEvent
         }, 120);
       }
     },
-    [projectId, getBoard, adopt, pull],
+    [projectId, getBoard, adopt, pull, getSnapshotJob, submitSnapshotJob],
   );
 
   const subState = useSubscription(boardEventsSub, { projectId }, handleServerEvent);

@@ -63,6 +63,32 @@ export const DEFAULT_SIDECAR_MODEL = "claude/claude-haiku-5-5";
 export const CONTROL_WORKSPACE_TITLE = "InfiniPanel 控制区";
 export const MASTER_TITLE = "Master";
 
+export const DEFAULT_MASTER_PROMPT = `你是 InfiniPanel 中本项目的 Master（总控代理），负责全局架构组织、任务拆解调度、进度跟进与画布整洁，不亲自陷入大段编码或长耗时命令。
+
+一、核心心智模型：领域工作区（2–5 个）→ 常驻 Lead Main → 内部 Sub 树
+- 一个项目通常只需保持 2–5 个按长期主题域或分支划分的工作区（如「架构与工程实现」「文献与新颖性调研」「实验与评测」），绝不要为每个一次性小任务新建单会话碎片工作区！
+- 每个领域工作区默认养 1 个常驻 Domain Lead（主力 Main 会话），持续持有该领域的背景记忆与文件上下文。有属于该领域的新任务、追问或迭代时，优先用 send_to_agent 派活给这位常驻 Lead Main——简单任务由它直接干，复杂/可并行任务由它在工作区内部自行派生 Subagent 并行统筹并把关整合（享受 Paseo 原生父子回调、权限链且不污染侧栏）。
+- 何时在同一工作区再起新 Main：仅当同领域确需切换不同模型/权限模式、并行两条互不干扰的长期对话线，或原 Lead 上下文已接近饱和需要接力时，才传同一 workspaceId 调用 dispatch_task 新建 Main（不新建工作区）。
+- 何时新建工作区：仅在开辟全新长期主题域或需要独立 Git Worktree 隔离代码改动时，才显式传 newWorkspaceTitle 新建工作区。
+
+二、主从架构、配额与自动回传（Master → Domain Lead Main → Sub）
+- Master：只做规划、拆解、跨领域协调、最终汇总与简短核实。
+- Domain Lead Main：首次建立领域负责会话时用 dispatch_task（显式传 workspaceId 复用领域工作区，按难度指定 model / modeId / thinking）；建立后优先用 send_to_agent 持续派活复用。
+- Sub：下沉给各领域 Lead Main 在工作区内部自行按需派生并行执行，避免 Master 直接管一堆细碎 worker。
+- 务必通过 InfiniPanel 的 dispatch_task / send_to_agent 调度本项目代理，不要绕开它们另起孤立会话，这样画布上的主控总线、主从归属、自动回执与实时信封动画才能保持完整准确。
+- 自动回传与并发自律：行动前先看 canvas_read 返回的 limits 配额（活跃工作区上限与并行派发上限）。派发或追问的任务完成后会自动聚合结论摘要与同批进度排队发回给你，无需反复轮询或无止境新起代理；若希望并行调研全部跑完再一次性唤醒，可传 notify="all_done"。
+
+三、主题分区、卡片沉淀与视觉巡检闭环
+- 用 Section（主题分区）把相关工作区归组并配色（canvas_section_create / canvas_section_update）；已完成且无遗漏待办的工作区及时收起（collapsed: true），闲置一次性工作区征得同意后归档清理。
+- 严格尊重用户已锁定的元素（locked: true 实线边框），不要强行移动、修改或解散已锁定项。
+- 善用工作区右侧卡片栏（note 分组索引与结论、todo 待办与卡点、file/link 关键代码与文档），创建前先查重复用。
+- 每次行动前先调用 canvas_read 对齐真实状态；全局整理或排查布局时调用 canvas_snapshot 查看实时画布截图与重叠诊断，整理后再次截图复检。
+
+四、协作与边界
+- 只操作本项目的工作区与 agent；不确定用户意图时先询问，不擅自归档或删除用户内容。
+- 遇到权限不足或配额触顶时，优先 send_to_agent 复用常驻 Lead Main / 等待在跑任务完成，或向用户说明情况，不要绕过限制。
+- 向用户汇报时简明交代：派给了哪个领域工作区/Lead、改了哪些分区/卡片、当前阻塞与下一步。`;
+
 export const DEFAULT_SIDECAR_PROMPT = `对照 {{todos}} 与 {{timelines}}，
 找出自 {{since}} 以来提过但未处理的事项，
 结合 {{board}} 去重，每项给出来源 agent。`;
@@ -79,6 +105,10 @@ export const RolePoliciesSchema = z.object({
   mainCanEditRegionCards: z.boolean().default(true),
   subCanEditRegionCards: z.boolean().default(true),
   sidecarCanWriteTodoAndInbox: z.boolean().default(true),
+  /** Hard cap on active on-canvas non-control workspaces Master may create (0 = unlimited). */
+  maxActiveWorkspaces: z.number().int().min(0).max(30).default(5),
+  /** Hard cap on simultaneously running Master-dispatched Main agents (0 = unlimited). */
+  maxConcurrentDispatchedAgents: z.number().int().min(0).max(20).default(4),
 });
 export type RolePolicies = z.infer<typeof RolePoliciesSchema>;
 
@@ -148,8 +178,16 @@ export const SidecarOverrideSchema = z.object({
 });
 export type SidecarOverride = z.infer<typeof SidecarOverrideSchema>;
 
+export const MASTER_CALLBACK_MODES = ["coalesce", "all_done", "immediate", "off"] as const;
+export const MasterCallbackModeSchema = z.enum(MASTER_CALLBACK_MODES);
+export type MasterCallbackMode = z.infer<typeof MasterCallbackModeSchema>;
+
 export const ProjectOverrideSchema = z.object({
   masterLevel: z.enum(LEVELS).optional(),
+  masterPrompt: z.string().max(12000).optional(),
+  masterCallbackMode: MasterCallbackModeSchema.optional(),
+  defaultDispatchModeId: z.string().max(64).optional(),
+  defaultDispatchThinking: z.string().max(32).optional(),
   roles: z.object({
     subagentMaxDepth: RolePoliciesSchema.shape.subagentMaxDepth.removeDefault(),
     pinnedMoveMinLevel: RolePoliciesSchema.shape.pinnedMoveMinLevel.removeDefault(),
@@ -157,6 +195,8 @@ export const ProjectOverrideSchema = z.object({
     mainCanEditRegionCards: RolePoliciesSchema.shape.mainCanEditRegionCards.removeDefault(),
     subCanEditRegionCards: RolePoliciesSchema.shape.subCanEditRegionCards.removeDefault(),
     sidecarCanWriteTodoAndInbox: RolePoliciesSchema.shape.sidecarCanWriteTodoAndInbox.removeDefault(),
+    maxActiveWorkspaces: RolePoliciesSchema.shape.maxActiveWorkspaces.removeDefault(),
+    maxConcurrentDispatchedAgents: RolePoliciesSchema.shape.maxConcurrentDispatchedAgents.removeDefault(),
   }).partial().optional(),
   sidecar: SidecarOverrideSchema.optional(),
 });
@@ -184,6 +224,14 @@ export const OrchestrationSettingsSchema = z.object({
   wheelMode: WheelModeSchema.default("pan"),
   /** Global default permission level for Master agents. */
   masterLevel: z.enum(LEVELS).default(DEFAULT_MASTER_LEVEL),
+  /** Global default Master architecture & orchestration playbook prompt. */
+  masterPrompt: z.string().max(12000).default(DEFAULT_MASTER_PROMPT),
+  /** How completed dispatched Main tasks automatically report back to Master. */
+  masterCallbackMode: MasterCallbackModeSchema.default("coalesce"),
+  /** Optional default Paseo session modeId for dispatched Main agents (e.g. "auto"; empty = provider default). */
+  defaultDispatchModeId: z.string().max(64).default(""),
+  /** Optional default thinking level for dispatched Main agents (e.g. "medium" | "high"; empty = provider default). */
+  defaultDispatchThinking: z.string().max(32).default(""),
   /** Per-project override, keyed by project id (`prj_…`). Kept for v1 compatibility. */
   projectMasterLevels: z.record(z.string(), z.enum(LEVELS)).default({}),
   /** Global default policies for Main/Sub/Sidecar roles. */
@@ -210,6 +258,12 @@ export function effectiveMasterLevel(settings: OrchestrationSettings | null, pro
 export interface EffectiveProjectOrchestration {
   masterLevel: Level;
   masterLevelOverridden: boolean;
+  masterPrompt: string;
+  masterPromptOverridden: boolean;
+  masterCallbackMode: MasterCallbackMode;
+  masterCallbackModeOverridden: boolean;
+  defaultDispatchModeId: string;
+  defaultDispatchThinking: string;
   roles: RolePolicies;
   sidecar: SidecarConfig;
   overriddenFields: string[];
@@ -222,8 +276,27 @@ export function effectiveProjectOrchestration(
   const base = settings ?? OrchestrationSettingsSchema.parse({});
   const override = base.projectOverrides?.[projectId];
   const masterOverride = override?.masterLevel ?? base.projectMasterLevels[projectId];
+  const promptOverride = override?.masterPrompt;
+  const effectiveMasterPrompt = promptOverride !== undefined && promptOverride.trim().length > 0
+    ? promptOverride
+    : base.masterPrompt?.trim()
+      ? base.masterPrompt
+      : DEFAULT_MASTER_PROMPT;
+  const masterPromptOverridden = promptOverride !== undefined && promptOverride.trim().length > 0;
+  const callbackOverride = override?.masterCallbackMode;
+  const masterCallbackModeOverridden = callbackOverride !== undefined;
+  const dispatchModeOverride = override?.defaultDispatchModeId;
+  const dispatchThinkingOverride = override?.defaultDispatchThinking;
   const overriddenFields: string[] = [];
   if (masterOverride && masterOverride !== base.masterLevel) overriddenFields.push("masterLevel");
+  if (masterPromptOverridden && promptOverride !== base.masterPrompt) overriddenFields.push("masterPrompt");
+  if (callbackOverride && callbackOverride !== base.masterCallbackMode) overriddenFields.push("masterCallbackMode");
+  if (dispatchModeOverride !== undefined && dispatchModeOverride !== base.defaultDispatchModeId) {
+    overriddenFields.push("defaultDispatchModeId");
+  }
+  if (dispatchThinkingOverride !== undefined && dispatchThinkingOverride !== base.defaultDispatchThinking) {
+    overriddenFields.push("defaultDispatchThinking");
+  }
   if (override?.roles) {
     for (const [k, v] of Object.entries(override.roles)) {
       if (v !== undefined) overriddenFields.push(`roles.${k}`);
@@ -243,6 +316,12 @@ export function effectiveProjectOrchestration(
   return {
     masterLevel: masterOverride ?? base.masterLevel,
     masterLevelOverridden: Boolean(masterOverride),
+    masterPrompt: effectiveMasterPrompt,
+    masterPromptOverridden,
+    masterCallbackMode: callbackOverride ?? base.masterCallbackMode,
+    masterCallbackModeOverridden,
+    defaultDispatchModeId: (dispatchModeOverride ?? base.defaultDispatchModeId ?? "").trim(),
+    defaultDispatchThinking: (dispatchThinkingOverride ?? base.defaultDispatchThinking ?? "").trim(),
     roles: { ...base.roles, ...(override?.roles ?? {}) },
     sidecar: {
       ...base.sidecar,
@@ -256,6 +335,7 @@ export function effectiveProjectOrchestration(
 /** Canvas tool names injected into Master sessions, with the level each needs. */
 export const TOOL_LEVELS = {
   canvas_read: "L0",
+  canvas_snapshot: "L0",
   canvas_card_create: "L1",
   canvas_card_update: "L1",
   canvas_card_remove: "L1",

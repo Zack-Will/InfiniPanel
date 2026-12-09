@@ -133,9 +133,9 @@ try {
   await test("Master gets tools filtered by level, keeping other plugins' tools", async () => {
     const other = { name: "other_tool", description: "x" } as AgentToolDefinition;
     const r = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels, tools: [other] }), api, getLevel);
-    assert.deepEqual(names(r), ["other_tool", "canvas_read", "canvas_card_create", "canvas_card_update", "canvas_card_remove", "canvas_region_update", "canvas_section_create", "canvas_section_update", "canvas_section_remove", "workspace_create", "dispatch_task", "send_to_agent"]);
+    assert.deepEqual(names(r), ["other_tool", "canvas_read", "canvas_snapshot", "canvas_card_create", "canvas_card_update", "canvas_card_remove", "canvas_region_update", "canvas_section_create", "canvas_section_update", "canvas_section_remove", "workspace_create", "dispatch_task", "send_to_agent"]);
     const r0 = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels }), api, async () => "L0");
-    assert.deepEqual(names(r0), ["canvas_read"]);
+    assert.deepEqual(names(r0), ["canvas_read", "canvas_snapshot"]);
     const r3 = await injectCanvasTools(openRequest({ agentId: masterId, labels: masterLabels }), api, async () => "L3");
     assert.ok(names(r3)!.includes("agent_archive"));
     for (const t of r3!.tools) {

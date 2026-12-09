@@ -1,3 +1,4 @@
+import { createElement, type ReactNode } from "react";
 import { Platform } from "react-native";
 import { MAX_IMAGE_BYTES, normalizeImageMime, stripImageExtension } from "../shared/images";
 import { resolveWheelAction, type WheelMode } from "../shared/wheel";
@@ -1004,4 +1005,883 @@ export function attachWebOutsidePointerDown(node: unknown, onOutside: () => void
     win.removeEventListener?.(downEvent, onDown as (e: never) => void, true);
     win.removeEventListener?.("blur", onBlur as (e: never) => void);
   };
+}
+
+// ---------- Web SVG -> PNG Rasterization, Clipboard Image Copy & File Download ----------
+
+export interface RasterizedWebPng {
+  dataUrl: string;
+  base64: string;
+  bytes: number;
+}
+
+/**
+ * Rasterizes a self-contained SVG string into a crisp PNG using the browser/Electron native engine
+ * (leveraging full OS CJK & emoji fonts with zero third-party dependencies).
+ * Returns null on iOS / Android or when Canvas APIs are unavailable.
+ */
+export async function rasterizeSvgToPngWeb(svg: string, width: number, height: number): Promise<RasterizedWebPng | null> {
+  if (Platform.OS !== "web") return null;
+  const g = globalThis as unknown as {
+    Blob?: new (parts: unknown[], opts?: { type?: string }) => unknown;
+    URL?: { createObjectURL?: (b: unknown) => string; revokeObjectURL?: (u: string) => void };
+    Image?: new () => HtmlImageLike & { crossOrigin?: string };
+    document?: {
+      createElement?: (tag: string) => {
+        width: number;
+        height: number;
+        getContext?: (kind: string) => { drawImage(image: unknown, x: number, y: number, w: number, h: number): void } | null;
+        toDataURL?: (type?: string) => string;
+      };
+    };
+  };
+  const canvas = g.document?.createElement?.("canvas");
+  if (!canvas?.getContext || !canvas.toDataURL || !g.Image) return null;
+
+  const targetW = Math.max(1, Math.min(4096, Math.round(width)));
+  const targetH = Math.max(1, Math.min(4096, Math.round(height)));
+
+  let objectUrl: string | null = null;
+  const src = (() => {
+    if (g.Blob && g.URL?.createObjectURL) {
+      objectUrl = g.URL.createObjectURL(new g.Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+      return objectUrl;
+    }
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  })();
+
+  try {
+    const img = await new Promise<HtmlImageLike | null>((resolve) => {
+      const el = new g.Image!();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = src;
+    });
+    if (!img) return null;
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL("image/png");
+    const parsed = splitDataUri(dataUrl);
+    if (!parsed) return null;
+    return {
+      dataUrl,
+      base64: parsed.dataBase64,
+      bytes: decodeBase64ByteLength(parsed.dataBase64),
+    };
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) g.URL?.revokeObjectURL?.(objectUrl);
+  }
+}
+
+function base64ToUint8ArrayWeb(base64: string): Uint8Array | null {
+  const g = globalThis as unknown as { atob?: (s: string) => string };
+  if (!g.atob) return null;
+  const binary = g.atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Copies a PNG data URL onto the system clipboard on Web / Electron.
+ */
+export async function copyPngDataUrlToClipboardWeb(dataUrl: string): Promise<boolean> {
+  if (Platform.OS !== "web") return false;
+  const parsed = splitDataUri(dataUrl);
+  if (!parsed) return false;
+  const bytes = base64ToUint8ArrayWeb(parsed.dataBase64);
+  if (!bytes) return false;
+
+  const g = globalThis as unknown as {
+    Blob?: new (parts: unknown[], opts?: { type?: string }) => unknown;
+    ClipboardItem?: new (items: Record<string, unknown>) => unknown;
+    navigator?: { clipboard?: { write?: (items: unknown[]) => Promise<void> } };
+  };
+  if (!g.Blob || !g.ClipboardItem || !g.navigator?.clipboard?.write) return false;
+
+  try {
+    const blob = new g.Blob([bytes], { type: "image/png" });
+    await g.navigator.clipboard.write([new g.ClipboardItem({ "image/png": blob })]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Triggers a browser file download for a PNG data URL or raw SVG text.
+ */
+export function downloadSnapshotFileWeb(
+  payload: { kind: "png"; dataUrl: string } | { kind: "svg"; svg: string },
+  filename: string,
+): boolean {
+  if (Platform.OS !== "web") return false;
+  const g = globalThis as unknown as {
+    Blob?: new (parts: unknown[], opts?: { type?: string }) => unknown;
+    URL?: { createObjectURL?: (b: unknown) => string; revokeObjectURL?: (u: string) => void };
+    document?: {
+      body?: { appendChild?: (el: unknown) => void; removeChild?: (el: unknown) => void };
+      createElement?: (tag: string) => { href: string; download: string; style?: { display?: string }; click(): void };
+    };
+  };
+  const anchor = g.document?.createElement?.("a");
+  if (!anchor) return false;
+
+  let objectUrl: string | null = null;
+  if (payload.kind === "png") {
+    anchor.href = payload.dataUrl;
+  } else if (g.Blob && g.URL?.createObjectURL) {
+    objectUrl = g.URL.createObjectURL(new g.Blob([payload.svg], { type: "image/svg+xml;charset=utf-8" }));
+    anchor.href = objectUrl;
+  } else {
+    anchor.href = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload.svg)}`;
+  }
+
+  anchor.download = filename;
+  if (anchor.style) anchor.style.display = "none";
+  g.document?.body?.appendChild?.(anchor);
+  anchor.click();
+  g.document?.body?.removeChild?.(anchor);
+  if (objectUrl) {
+    setTimeout(() => g.URL?.revokeObjectURL?.(objectUrl!), 1500);
+  }
+  return true;
+}
+
+// ---------- Live WYSIWYG Canvas DOM Capture (Pixel-Identical to Real UI) ----------
+
+export interface LiveCanvasDomCaptureOptions {
+  worldBounds: { x: number; y: number; w: number; h: number };
+  width: number;
+  height: number;
+  scale: number;
+  backgroundColor: string;
+  dotColor?: string;
+  showGrid?: boolean;
+  hideControl?: boolean;
+  hideSections?: boolean;
+  redact?: boolean;
+  rulerLeft?: number;
+  rulerTop?: number;
+  footerHeight?: number;
+  footerLabel?: string | null;
+  annotate?: boolean;
+  legend?: Record<string, { mark: string; kind: string; rect: { x: number; y: number; w: number; h: number } }>;
+  overlaps?: Array<{ a: string; b: string; rect: { x: number; y: number; w: number; h: number } }>;
+  palette?: {
+    bg: string;
+    rulerBg: string;
+    border: string;
+    fgMuted: string;
+    accent: string;
+    accentFg: string;
+    warn: string;
+    danger: string;
+    purple: string;
+  };
+}
+
+interface DomNodeLike {
+  cloneNode?: (deep?: boolean) => DomNodeLike;
+  style?: Record<string, string>;
+  querySelectorAll?: (selector: string) => ArrayLike<DomNodeLike>;
+  getAttribute?: (name: string) => string | null;
+  setAttribute?: (name: string, value: string) => void;
+  removeAttribute?: (name: string) => void;
+  remove?: () => void;
+  tagName?: string;
+  src?: string;
+}
+
+interface Canvas2dLike {
+  fillStyle: string;
+  strokeStyle: string;
+  lineWidth: number;
+  font: string;
+  textAlign: string;
+  textBaseline: string;
+  fillRect(x: number, y: number, w: number, h: number): void;
+  strokeRect(x: number, y: number, w: number, h: number): void;
+  drawImage(image: unknown, x: number, y: number, w: number, h: number): void;
+  beginPath(): void;
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void;
+  closePath(): void;
+  fill(): void;
+  stroke(): void;
+  setLineDash(segments: number[]): void;
+  fillText(text: string, x: number, y: number): void;
+  measureText(text: string): { width: number };
+  save(): void;
+  restore(): void;
+}
+
+function drawRoundedRect2d(ctx: Canvas2dLike, x: number, y: number, w: number, h: number, r: number) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function niceRulerStepDom(spanWorld: number): number {
+  const target = spanWorld / 7;
+  const steps = [50, 100, 200, 250, 400, 500, 1000, 2000, 4000];
+  for (const s of steps) {
+    if (s >= target) return s;
+  }
+  return 5000;
+}
+
+async function fetchUrlAsDataUriWeb(url: string): Promise<string | null> {
+  const g = globalThis as unknown as {
+    fetch?: (input: string, init?: { signal?: unknown; mode?: string }) => Promise<{ ok: boolean; blob(): Promise<unknown> }>;
+    AbortController?: new () => { signal: unknown; abort(): void };
+    FileReader?: new () => {
+      result: unknown;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      readAsDataURL(b: unknown): void;
+    };
+  };
+  if (!g.fetch || !g.FileReader) return null;
+  const ctrl = g.AbortController ? new g.AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 1600) : null;
+  try {
+    const res = await g.fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new g.FileReader!();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function collectDocumentCssWeb(): { cssText: string; rootVars: string; fontFamily: string; textColor: string } {
+  const g = globalThis as unknown as {
+    document?: {
+      styleSheets?: ArrayLike<{ cssRules?: ArrayLike<{ cssText?: string }> }>;
+      documentElement?: unknown;
+      body?: unknown;
+    };
+    window?: {
+      getComputedStyle?: (el: unknown) => {
+        length: number;
+        [index: number]: string;
+        getPropertyValue(name: string): string;
+        fontFamily?: string;
+        color?: string;
+      };
+    };
+  };
+  const rules: string[] = [];
+  const sheets = g.document?.styleSheets;
+  if (sheets) {
+    for (let i = 0; i < sheets.length; i++) {
+      try {
+        const cssRules = sheets[i]?.cssRules;
+        if (!cssRules) continue;
+        for (let j = 0; j < cssRules.length; j++) {
+          const text = cssRules[j]?.cssText ?? "";
+          if (!text) continue;
+          // Skip external @import and external @font-face URLs (isolated SVG images block network loads).
+          if (text.startsWith("@import")) continue;
+          if (text.startsWith("@font-face") && /url\(\s*['"]?(?!data:)/i.test(text)) continue;
+          rules.push(text);
+        }
+      } catch {
+        // Cross-origin stylesheet — safely skipped.
+      }
+    }
+  }
+
+  let rootVars = "";
+  let fontFamily = "system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif";
+  let textColor = "#e4e8f5";
+  const getCS = g.window?.getComputedStyle;
+  if (getCS && g.document?.documentElement) {
+    try {
+      const rootCS = getCS(g.document.documentElement);
+      const varParts: string[] = [];
+      for (let i = 0; i < rootCS.length; i++) {
+        const prop = rootCS[i];
+        if (prop && prop.startsWith("--")) {
+          const val = rootCS.getPropertyValue(prop);
+          if (val) varParts.push(`${prop}:${val};`);
+        }
+      }
+      rootVars = varParts.join("");
+      const bodyCS = g.document.body ? getCS(g.document.body) : rootCS;
+      if (bodyCS.fontFamily) fontFamily = bodyCS.fontFamily;
+      if (bodyCS.color) textColor = bodyCS.color;
+    } catch {
+      // Ignore computed style failure.
+    }
+  }
+  return { cssText: rules.join("\n"), rootVars, fontFamily, textColor };
+}
+
+async function sanitizeCloneImagesWeb(clone: DomNodeLike): Promise<void> {
+  if (!clone.querySelectorAll) return;
+  const urlCache = new Map<string, Promise<string | null>>();
+  const resolveUrl = (url: string): Promise<string | null> => {
+    let p = urlCache.get(url);
+    if (!p) {
+      p = fetchUrlAsDataUriWeb(url);
+      urlCache.set(url, p);
+    }
+    return p;
+  };
+
+  const tasks: Array<Promise<void>> = [];
+
+  const imgs = clone.querySelectorAll("img");
+  for (let i = 0; i < imgs.length; i++) {
+    const img = imgs[i];
+    const src = img?.getAttribute?.("src") ?? img?.src ?? "";
+    if (!src || src.startsWith("data:")) continue;
+    tasks.push(
+      resolveUrl(src).then((dataUri) => {
+        if (dataUri) img.setAttribute?.("src", dataUri);
+        else {
+          img.removeAttribute?.("src");
+          if (img.style) img.style.visibility = "hidden";
+        }
+      }),
+    );
+  }
+
+  // React Native Web <Image> also paints via inline CSS `background-image: url(...)`.
+  const styled = clone.querySelectorAll("[style*='background-image']");
+  const bgUrlRe = /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi;
+  for (let i = 0; i < styled.length; i++) {
+    const node = styled[i];
+    const bg = node?.style?.backgroundImage ?? "";
+    if (!bg || !bg.includes("url(")) continue;
+    const matches = [...bg.matchAll(bgUrlRe)];
+    const external = matches.map((m) => m[1]).filter((u) => u && !u.startsWith("data:"));
+    if (!external.length) continue;
+    tasks.push(
+      Promise.all(external.map((u) => resolveUrl(u).then((d) => [u, d] as const))).then((pairs) => {
+        let next = bg;
+        for (const [orig, dataUri] of pairs) {
+          if (dataUri) next = next.split(orig).join(dataUri);
+          else next = "none";
+        }
+        if (node.style) node.style.backgroundImage = next;
+      }),
+    );
+  }
+
+  await Promise.all(tasks);
+}
+
+/**
+ * Captures the ACTUAL live React Native Web canvas DOM subtree (`worldContentRef`) into a 100%
+ * WYSIWYG pixel-identical PNG, preserving real Markdown rendering, official model vendor SVG icons,
+ * Lucide icons, fonts, shadows, and card images, then optionally paints crisp 2D Canvas AI Set-of-Mark
+ * badges, coordinate rulers, overlap redlines, and share footers on top.
+ *
+ * Returns null on iOS / Android or if the browser cannot serialize/export the live DOM.
+ */
+export async function captureLiveCanvasDomWeb(
+  worldNode: unknown,
+  options: LiveCanvasDomCaptureOptions,
+): Promise<RasterizedWebPng | null> {
+  if (Platform.OS !== "web" || !worldNode) return null;
+  const source = worldNode as DomNodeLike;
+  if (!source.cloneNode) return null;
+
+  const g = globalThis as unknown as {
+    XMLSerializer?: new () => { serializeToString(node: unknown): string };
+    Image?: new () => HtmlImageLike & { decode?: () => Promise<void> };
+    document?: {
+      createElement?: (tag: string) => {
+        width: number;
+        height: number;
+        getContext?: (kind: string) => Canvas2dLike | null;
+        toDataURL?: (type?: string) => string;
+      };
+    };
+  };
+  if (!g.XMLSerializer || !g.Image || !g.document?.createElement) return null;
+
+  const width = Math.max(1, Math.min(4096, Math.round(options.width)));
+  const height = Math.max(1, Math.min(4096, Math.round(options.height)));
+  const rulerLeft = Math.max(0, Math.round(options.rulerLeft ?? 0));
+  const rulerTop = Math.max(0, Math.round(options.rulerTop ?? 0));
+  const footerHeight = Math.max(0, Math.round(options.footerHeight ?? 0));
+  const viewW = Math.max(1, width - rulerLeft);
+  const viewH = Math.max(1, height - rulerTop - footerHeight);
+  const wb = options.worldBounds;
+  const scale = options.scale;
+
+  // 1. Deep-clone live world DOM without touching the active UI
+  const clone = source.cloneNode(true);
+  if (clone.style) {
+    clone.style.position = "absolute";
+    clone.style.left = "0px";
+    clone.style.top = "0px";
+    clone.style.width = "0px";
+    clone.style.height = "0px";
+    clone.style.overflow = "visible";
+    clone.style.transform = "none";
+  }
+
+  // Strip transient selection toolbars from snapshots
+  const chromeNodes = clone.querySelectorAll?.("[data-testid='infinipanel-ui-chrome']");
+  if (chromeNodes) {
+    for (let i = 0; i < chromeNodes.length; i++) chromeNodes[i]?.remove?.();
+  }
+
+  if (options.hideControl) {
+    const ctrlNodes = clone.querySelectorAll?.("[data-testid='infinipanel-control-zone']");
+    if (ctrlNodes) {
+      for (let i = 0; i < ctrlNodes.length; i++) {
+        const n = ctrlNodes[i];
+        if (n?.style) n.style.display = "none";
+      }
+    }
+  }
+
+  if (options.hideSections) {
+    const secNodes = clone.querySelectorAll?.("[data-testid^='infinipanel-section-']");
+    if (secNodes) {
+      for (let i = 0; i < secNodes.length; i++) {
+        const n = secNodes[i];
+        if (n?.style) n.style.display = "none";
+      }
+    }
+  }
+
+  if (options.redact) {
+    const redNodes = clone.querySelectorAll?.("[data-testid='infinipanel-redactable']");
+    if (redNodes) {
+      for (let i = 0; i < redNodes.length; i++) {
+        const n = redNodes[i];
+        if (n?.style) {
+          n.style.filter = "blur(6px)";
+          n.style.opacity = "0.72";
+        }
+      }
+    }
+  }
+
+  await sanitizeCloneImagesWeb(clone);
+
+  // 2. Serialize live DOM + active RN-Web/Paseo CSS into an isolated SVG foreignObject
+  const { cssText, rootVars, fontFamily, textColor } = collectDocumentCssWeb();
+  const safeCss = cssText.replace(/<\/style/gi, "<\\/style");
+  const serializedClone = new g.XMLSerializer().serializeToString(clone);
+
+  let dotBgCss = "";
+  if (options.showGrid !== false && options.dotColor) {
+    let worldStep = 24;
+    while (worldStep * scale < 14) worldStep *= 2;
+    const step = worldStep * scale;
+    const radius = Math.max(0.85, Math.min(1.5, scale * 1.15));
+    const offsetX = (((-wb.x * scale) % step) + step) % step;
+    const offsetY = (((-wb.y * scale) % step) + step) % step;
+    dotBgCss = `background-image:radial-gradient(circle, ${options.dotColor} ${radius.toFixed(2)}px, transparent ${(radius + 0.35).toFixed(2)}px);background-size:${step.toFixed(2)}px ${step.toFixed(2)}px;background-position:${offsetX.toFixed(2)}px ${offsetY.toFixed(2)}px;`;
+  }
+
+  const tx = (-wb.x * scale).toFixed(2);
+  const ty = (-wb.y * scale).toFixed(2);
+  const svgXml = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${viewW}" height="${viewH}" viewBox="0 0 ${viewW} ${viewH}">`,
+    `<foreignObject x="0" y="0" width="${viewW}" height="${viewH}">`,
+    `<div xmlns="http://www.w3.org/1999/xhtml" style="${rootVars}width:${viewW}px;height:${viewH}px;position:relative;overflow:hidden;background-color:${options.backgroundColor};${dotBgCss}font-family:${fontFamily.replace(/"/g, "'")};color:${textColor};-webkit-font-smoothing:antialiased;">`,
+    `<style>${safeCss}</style>`,
+    `<div style="position:absolute;left:0;top:0;transform-origin:0 0;transform:translate(${tx}px, ${ty}px) scale(${scale.toFixed(5)});">${serializedClone}</div>`,
+    `</div>`,
+    `</foreignObject>`,
+    `</svg>`,
+  ].join("");
+
+  // Use data URI (not blob URL) so Safari/Chrome/Electron all keep canvas untainted
+  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`;
+
+  try {
+    const img = await new Promise<(HtmlImageLike & { decode?: () => Promise<void> }) | null>((resolve) => {
+      const el = new g.Image!();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = svgDataUrl;
+    });
+    if (!img) return null;
+    if (img.decode) {
+      await img.decode().catch(() => undefined);
+    }
+
+    const canvas = g.document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx || !canvas.toDataURL) return null;
+
+    // Paint solid base background + WYSIWYG live UI layer
+    ctx.fillStyle = options.backgroundColor;
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, rulerLeft, rulerTop, viewW, viewH);
+
+    // 3. Paint crisp 2D Canvas overlays (AI Set-of-Mark badges, overlap redlines, coordinate rulers, footer)
+    const pal = options.palette ?? {
+      bg: options.backgroundColor,
+      rulerBg: "#0e1017",
+      border: "#363c57",
+      fgMuted: "#8d96b5",
+      accent: "#7aa2f7",
+      accentFg: "#11141e",
+      warn: "#e0af68",
+      danger: "#f7768e",
+      purple: "#bb9af7",
+    };
+
+    const toScreenX = (wx: number) => rulerLeft + (wx - wb.x) * scale;
+    const toScreenY = (wy: number) => rulerTop + (wy - wb.y) * scale;
+    const inView = (r: { x: number; y: number; w: number; h: number }) =>
+      r.x + r.w >= wb.x - 40 && r.x <= wb.x + wb.w + 40 && r.y + r.h >= wb.y - 40 && r.y <= wb.y + wb.h + 40;
+
+    if (options.annotate) {
+      // Overlap dashed red boxes + callouts
+      for (const ov of options.overlaps ?? []) {
+        if (!inView(ov.rect)) continue;
+        const ox = toScreenX(ov.rect.x);
+        const oy = toScreenY(ov.rect.y);
+        const ow = ov.rect.w * scale;
+        const oh = ov.rect.h * scale;
+        ctx.save();
+        ctx.strokeStyle = pal.danger;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        drawRoundedRect2d(ctx, ox, oy, ow, oh, 4);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const label = `OVERLAP ${ov.a}×${ov.b}`;
+        ctx.font = `700 10px ${fontFamily}`;
+        const tw = Math.ceil(ctx.measureText(label).width + 12);
+        const cx = ox + ow / 2;
+        const cy = oy + oh / 2;
+        ctx.fillStyle = pal.danger;
+        drawRoundedRect2d(ctx, cx - tw / 2, cy - 9, tw, 18, 5);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, cx, cy + 0.5);
+        ctx.restore();
+      }
+
+      // Set-of-Mark badges
+      const drawBadge = (mark: string, bx: number, by: number, bg: string, fg: string) => {
+        ctx.save();
+        ctx.font = `700 10.5px ${fontFamily}`;
+        const bw = Math.max(28, Math.ceil(ctx.measureText(mark).width + 12));
+        const bh = 18;
+        ctx.fillStyle = bg;
+        ctx.strokeStyle = "rgba(0,0,0,0.35)";
+        ctx.lineWidth = 0.8;
+        drawRoundedRect2d(ctx, bx, by, bw, bh, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fg;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(mark, bx + bw / 2, by + bh / 2 + 0.5);
+        ctx.restore();
+      };
+
+      for (const item of Object.values(options.legend ?? {})) {
+        if (item.kind === "control" && options.hideControl) continue;
+        if (item.kind === "section" && options.hideSections) continue;
+        if (!inView(item.rect)) continue;
+        const sx = toScreenX(item.rect.x);
+        const sy = toScreenY(item.rect.y);
+        if (sx < rulerLeft - 24 || sx > width - 10 || sy < rulerTop - 16 || sy > height - footerHeight - 8) continue;
+        if (item.kind === "section") {
+          drawBadge(item.mark, Math.max(rulerLeft + 2, sx - 2), Math.max(rulerTop + 2, sy - 20), pal.accent, pal.accentFg);
+        } else if (item.kind === "workspace") {
+          drawBadge(item.mark, Math.max(rulerLeft + 2, sx + 4), Math.max(rulerTop + 2, sy - 9), pal.danger, "#ffffff");
+        } else if (item.kind === "card") {
+          ctx.font = `700 10.5px ${fontFamily}`;
+          const bw = Math.max(28, Math.ceil(ctx.measureText(item.mark).width + 12));
+          const rightAligned = toScreenX(item.rect.x + item.rect.w) - bw - 4;
+          const bx = Math.max(rulerLeft + 2, Math.min(width - bw - 4, rightAligned));
+          drawBadge(item.mark, bx, Math.max(rulerTop + 2, sy - 10), pal.warn, "#13151d");
+        } else if (item.kind === "control") {
+          drawBadge(item.mark, Math.max(rulerLeft + 2, sx + 4), Math.max(rulerTop + 2, sy - 9), pal.purple, "#13151d");
+        } else if (item.kind === "archive") {
+          drawBadge(item.mark, Math.max(rulerLeft + 2, sx + 4), Math.max(rulerTop + 2, sy - 9), pal.fgMuted, pal.bg);
+        }
+      }
+
+      // Coordinate rulers
+      if (rulerLeft > 0 && rulerTop > 0) {
+        ctx.save();
+        ctx.fillStyle = pal.rulerBg;
+        ctx.fillRect(0, 0, width, rulerTop);
+        ctx.fillRect(0, 0, rulerLeft, height - footerHeight);
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(rulerLeft, rulerTop);
+        ctx.lineTo(width, rulerTop);
+        ctx.moveTo(rulerLeft, rulerTop);
+        ctx.lineTo(rulerLeft, height - footerHeight);
+        ctx.stroke();
+
+        ctx.fillStyle = pal.fgMuted;
+        ctx.font = `500 9.5px ${fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("x/y", rulerLeft / 2, rulerTop / 2);
+
+        const stepX = niceRulerStepDom(wb.w);
+        for (let wx = Math.ceil(wb.x / stepX) * stepX; wx <= wb.x + wb.w; wx += stepX) {
+          const sx = toScreenX(wx);
+          if (sx < rulerLeft + 18 || sx > width - 16) continue;
+          ctx.strokeStyle = pal.fgMuted;
+          ctx.beginPath();
+          ctx.moveTo(sx, rulerTop - 5);
+          ctx.lineTo(sx, rulerTop);
+          ctx.stroke();
+          ctx.fillText(String(Math.round(wx)), sx, rulerTop - 13);
+        }
+
+        ctx.textAlign = "right";
+        const stepY = niceRulerStepDom(wb.h);
+        for (let wy = Math.ceil(wb.y / stepY) * stepY; wy <= wb.y + wb.h; wy += stepY) {
+          const sy = toScreenY(wy);
+          if (sy < rulerTop + 14 || sy > height - footerHeight - 10) continue;
+          ctx.strokeStyle = pal.fgMuted;
+          ctx.beginPath();
+          ctx.moveTo(rulerLeft - 5, sy);
+          ctx.lineTo(rulerLeft, sy);
+          ctx.stroke();
+          ctx.fillText(String(Math.round(wy)), rulerLeft - 8, sy);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Bottom share footer bar
+    if (footerHeight > 0 && options.footerLabel) {
+      const fy = height - footerHeight;
+      ctx.save();
+      ctx.fillStyle = pal.rulerBg;
+      ctx.fillRect(0, fy, width, footerHeight);
+      ctx.strokeStyle = pal.border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, fy);
+      ctx.lineTo(width, fy);
+      ctx.stroke();
+      ctx.fillStyle = pal.fgMuted;
+      ctx.font = `500 11px ${fontFamily}`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(options.footerLabel, 14, fy + footerHeight / 2);
+      ctx.textAlign = "right";
+      ctx.fillText(`${width}×${height}`, width - 14, fy + footerHeight / 2);
+      ctx.restore();
+    }
+
+    const dataUrl = canvas.toDataURL("image/png");
+    const parsed = splitDataUri(dataUrl);
+    if (!parsed) return null;
+    return {
+      dataUrl,
+      base64: parsed.dataBase64,
+      bytes: decodeBase64ByteLength(parsed.dataBase64),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface RenderedSvgWire {
+  id: string;
+  d: string;
+  stroke: string;
+  strokeWidth: number;
+  dashArray?: string;
+  opacity: number;
+  mutedGroup?: boolean;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  bounds: { minX: number; minY: number; maxX: number; maxY: number };
+  dotRadius: number;
+  haloColor?: string;
+  showSourcePort?: boolean;
+}
+
+/**
+ * Web-only inline SVG wire renderer for crisp PCB / flowchart rounded-corner bus traces.
+ * Groups quiet idle wires inside a single `<g opacity="0.21">` so overlapping shared trunk
+ * segments never double-darken, while active/hovered/alert routes render cleanly on top.
+ * Returns null on iOS / Android (native falls back to pure RN View segments).
+ */
+export function WebSvgLinksLayer({ wires }: { wires: readonly RenderedSvgWire[] }): ReactNode {
+  if (Platform.OS !== "web" || wires.length === 0) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const w of wires) {
+    if (w.bounds.minX < minX) minX = w.bounds.minX;
+    if (w.bounds.minY < minY) minY = w.bounds.minY;
+    if (w.bounds.maxX > maxX) maxX = w.bounds.maxX;
+    if (w.bounds.maxY > maxY) maxY = w.bounds.maxY;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+
+  const pad = 28;
+  const vx = Math.floor(minX - pad);
+  const vy = Math.floor(minY - pad);
+  const vw = Math.max(64, Math.ceil(maxX - minX + pad * 2));
+  const vh = Math.max(64, Math.ceil(maxY - minY + pad * 2));
+
+  const muted = wires.filter((w) => w.mutedGroup);
+  const bright = wires.filter((w) => !w.mutedGroup);
+
+  const sourcePorts = new Map<string, { x: number; y: number; stroke: string; opacity: number; active: boolean }>();
+  for (const w of wires) {
+    if (!w.showSourcePort) continue;
+    const key = `${Math.round(w.from.x)},${Math.round(w.from.y)}`;
+    const prev = sourcePorts.get(key);
+    const active = !w.mutedGroup;
+    if (!prev || (active && !prev.active)) {
+      sourcePorts.set(key, { x: w.from.x, y: w.from.y, stroke: w.stroke, opacity: active ? w.opacity : 0.28, active });
+    }
+  }
+
+  const children: ReactNode[] = [];
+
+  if (muted.length > 0) {
+    const mutedEls: ReactNode[] = [];
+    for (const w of muted) {
+      mutedEls.push(
+        createElement("path", {
+          key: `p:${w.id}`,
+          d: w.d,
+          fill: "none",
+          stroke: w.stroke,
+          strokeWidth: w.strokeWidth,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+          strokeDasharray: w.dashArray,
+        }),
+        createElement("circle", {
+          key: `t:${w.id}`,
+          cx: w.to.x,
+          cy: w.to.y,
+          r: w.dotRadius,
+          fill: w.stroke,
+        }),
+      );
+    }
+    children.push(
+      createElement(
+        "g",
+        {
+          key: "muted-bus",
+          opacity: 0.21,
+          style: { transition: "opacity 180ms ease" } as never,
+        },
+        ...mutedEls,
+      ),
+    );
+  }
+
+  for (const w of bright) {
+    if (w.haloColor) {
+      children.push(
+        createElement("path", {
+          key: `h:${w.id}`,
+          d: w.d,
+          fill: "none",
+          stroke: w.haloColor,
+          strokeWidth: w.strokeWidth + 4.5,
+          strokeOpacity: 0.14,
+          strokeLinecap: "round",
+          strokeLinejoin: "round",
+        }),
+      );
+    }
+    children.push(
+      createElement("path", {
+        key: `p:${w.id}`,
+        d: w.d,
+        fill: "none",
+        stroke: w.stroke,
+        strokeWidth: w.strokeWidth,
+        strokeOpacity: w.opacity,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        strokeDasharray: w.dashArray,
+        style: { transition: "stroke-opacity 180ms ease, stroke-width 180ms ease" } as never,
+      }),
+      createElement("circle", {
+        key: `t:${w.id}`,
+        cx: w.to.x,
+        cy: w.to.y,
+        r: w.dotRadius,
+        fill: w.stroke,
+        fillOpacity: w.opacity,
+      }),
+    );
+  }
+
+  for (const [key, sp] of sourcePorts) {
+    children.push(
+      createElement("circle", {
+        key: `src:${key}`,
+        cx: sp.x,
+        cy: sp.y,
+        r: sp.active ? 3.8 : 3,
+        fill: sp.stroke,
+        fillOpacity: sp.opacity,
+      }),
+    );
+  }
+
+  return createElement(
+    "svg",
+    {
+      width: vw,
+      height: vh,
+      viewBox: `${vx} ${vy} ${vw} ${vh}`,
+      style: {
+        position: "absolute",
+        left: vx,
+        top: vy,
+        width: vw,
+        height: vh,
+        overflow: "visible",
+        pointerEvents: "none",
+      } as never,
+    },
+    ...children,
+  );
 }

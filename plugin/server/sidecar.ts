@@ -5,7 +5,7 @@ import { z } from "zod";
 import { SidecarReportSchema, type InboxItem, type SidecarFinding, type SidecarReport, type SidecarStatus } from "../shared/contracts";
 import type { AgentView, Board, Snapshot } from "../shared/model";
 import { DEFAULT_SIDECAR_MODEL, LABELS, ROLES, type EffectiveProjectOrchestration, type SidecarConfig } from "../shared/orchestration";
-import { emitProjectEvent } from "./events";
+import { emitPacketEvent, emitProjectEvent } from "./events";
 import { publishInboxItems, todoForItem } from "./inbox";
 import { ensureControlWorkspace, findLiveMaster, listProjectAgents } from "./master";
 import { buildSnapshot } from "./snapshot";
@@ -199,6 +199,7 @@ async function postReport(post: typeof fetch, url: string, projectId: string, re
     } as Parameters<typeof fetch>[1]);
     await response.body?.cancel();
     if (!response.ok) throw new Error("Webhook returned a non-success status");
+    emitPacketEvent(projectId, { kind: "external_out", from: { type: "control" }, to: { type: "external" }, label: "Webhook" });
   } catch {
     if (!signal.aborted) console.warn("[infinipanel] Sidecar webhook delivery failed", projectId);
   } finally {

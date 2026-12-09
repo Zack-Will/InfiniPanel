@@ -2,6 +2,9 @@ import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/serv
 import { z } from "zod";
 import { CardColorSchema, CardKindSchema, type Board, type Card } from "../../shared/model";
 import { WORKER_TOOL_NAMES, type RolePolicies, type WorkerToolName } from "../../shared/orchestration";
+import { emitPacketEvent, markRecentInternalTrigger } from "../events";
+import { findLiveMaster } from "../master";
+import { defaultMasterCallbackRelay } from "../master-callback";
 import { listWorkspaces } from "../snapshot";
 import { mutateBoard, readStoredBoard } from "../store";
 import { defaultCardPos } from "./canvas";
@@ -114,4 +117,78 @@ export function workerTools(session: WorkerSession): AgentToolDefinition[] {
       return { card: stored.board.cards.find((card) => card.id === id && belongs(card)), boardRevision: stored.revision };
     }),
   ];
+}
+
+/**
+ * Mid-task active escalation tool injected exclusively into Master-dispatched Main agents.
+ * Automatic completion callbacks still guarantee delivery when the turn finishes; this tool lets
+ * long-running workers report milestones or request coordination mid-flight.
+ */
+export function masterReportTool(session: {
+  agentId: string;
+  workspaceId: string;
+  projectId: string;
+  dispatchedBy: string;
+}): AgentToolDefinition {
+  const { agentId, workspaceId, projectId, dispatchedBy } = session;
+  return defineAgentTool({
+    name: "report_to_master",
+    title: "向 Master 主动汇报",
+    description:
+      "在任务执行中途向本项目 Master 主动发送阶段进展、卡点求助或提前汇报最终结论（排队送达，不打断 Master 当前发言）。普通任务跑完后系统也会自动回传结论，无需重复调用；仅在长任务中途需要同步进度或遇阻需 Master 协调时主动调用。",
+    input: z.strictObject({
+      kind: z.enum(["progress", "blocked", "completed"]).default("progress").describe("progress(阶段进展) | blocked(卡点求助) | completed(最终结论)"),
+      summary: z.string().min(1).max(3000).describe("汇报给 Master 的简明进展、结论或阻塞说明"),
+      needsReply: z.boolean().default(false).describe("是否需要 Master 回复指令后再继续"),
+    }),
+    async execute(args, context) {
+      try {
+        if (context.agent.id !== agentId || context.agent.workspaceId !== workspaceId) {
+          throw new ToolError("这个工具只属于当前被派发的 Main agent");
+        }
+        const stored = await readStoredBoard(projectId);
+        if (!stored) throw new ToolError("这个项目还没有画布");
+        const workspaces = await listWorkspaces(context.paseo, projectId);
+        const ws = workspaces.find((row) => row.id === workspaceId && !row.archivingAt);
+        if (!ws) throw new ToolError("当前工作区已归档或不在本项目中");
+        const master = await findLiveMaster(context.paseo, projectId, stored.board.masterAgentId ?? dispatchedBy);
+        if (!master) throw new ToolError("当前项目没有活跃的 Master 可接收汇报");
+
+        const kindTitle = args.kind === "blocked" ? "卡点求助" : args.kind === "completed" ? "任务完成汇报" : "阶段进展汇报";
+        const replyHint = args.needsReply ? "\n\n（该 agent 标记 needsReply=true，正在等待你的进一步指令）" : "";
+        const message = [
+          `[InfiniPanel Worker 主动汇报 · ${kindTitle}]`,
+          `来源：工作区「${ws.name ?? workspaceId}」 · ${context.agent.title || agentId}（agent: \`${agentId}\`）`,
+          "",
+          args.summary.trim(),
+          replyHint,
+        ]
+          .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
+          .join("\n");
+
+        markRecentInternalTrigger(master.id);
+        await context.paseo.agents.ref(master.id).send(message, {
+          sourceAgentId: agentId,
+          activeTurnBehavior: "queue",
+        });
+
+        // If worker explicitly sent its final completion summary, disarm turn-end auto-callback to prevent double delivery.
+        if (args.kind === "completed") {
+          await defaultMasterCallbackRelay.disarm(projectId, agentId);
+        }
+
+        emitPacketEvent(projectId, {
+          kind: args.kind === "blocked" ? "permission" : args.kind === "completed" ? "sub_done" : "message",
+          from: { type: "agent", id: agentId, workspaceId },
+          to: { type: "control" },
+          label: args.kind === "blocked" ? "卡点求助" : args.kind === "completed" ? "已汇报" : "进展汇报",
+        });
+
+        const result = { delivered: true, masterId: master.id, kind: args.kind };
+        return { text: JSON.stringify(result), structuredContent: result };
+      } catch (error) {
+        return { isError: true, text: error instanceof Error ? error.message : String(error) };
+      }
+    },
+  });
 }

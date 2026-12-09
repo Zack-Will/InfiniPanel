@@ -2,13 +2,13 @@
 import { isAbsolute, relative, sep } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { AgentToolDefinition, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
-import { LABELS, levelAtLeast, type Level, type RolePolicies } from "../../shared/orchestration";
+import { DEFAULT_MASTER_PROMPT, LABELS, levelAtLeast, type Level, type MasterCallbackMode, type RolePolicies } from "../../shared/orchestration";
 import { listProjects, listWorkspaces } from "../snapshot";
 import { readStoredBoard } from "../store";
 import { agentTools } from "./agents";
 import { canvasTools } from "./canvas";
 import { isOnCanvas, type CanvasTool, type ToolSession } from "./scope";
-import { workerCardsAllowed, workerTools } from "./worker";
+import { masterReportTool, workerCardsAllowed, workerTools } from "./worker";
 
 export function allTools(session: ToolSession): CanvasTool[] {
   return [...canvasTools(session), ...agentTools(session)];
@@ -48,6 +48,9 @@ export async function injectCanvasTools(
   getLevel: (projectId: string) => Promise<Level>,
   getPinnedMoveMinLevel?: (projectId: string) => Promise<Level>,
   getRoles?: (projectId: string) => Promise<RolePolicies>,
+  getMasterPrompt?: (projectId: string) => Promise<string>,
+  getCallbackMode?: (projectId: string) => Promise<MasterCallbackMode>,
+  getDispatchDefaults?: (projectId: string) => Promise<{ modeId: string; thinking: string }>,
 ): Promise<PluginSessionOpenRequest | undefined> {
   const role = request.labels[LABELS.role];
   if (role === "master") {
@@ -58,11 +61,17 @@ export async function injectCanvasTools(
       masterId: request.agentId,
       getLevel: () => getLevel(target.projectId),
       getPinnedMoveMinLevel: getPinnedMoveMinLevel && (() => getPinnedMoveMinLevel(target.projectId)),
+      getRoles: getRoles && (() => getRoles(target.projectId)),
+      getCallbackMode: getCallbackMode && (() => getCallbackMode(target.projectId)),
+      getDispatchDefaults: getDispatchDefaults && (() => getDispatchDefaults(target.projectId)),
     };
-    return appendCanvasTools(request, toolsForLevel(session, await session.getLevel()), MASTER_GUIDE);
+    const customPrompt = (await getMasterPrompt?.(target.projectId))?.trim() || DEFAULT_MASTER_PROMPT;
+    const guide = `[InfiniPanel Master]\n${customPrompt}`;
+    return appendCanvasTools(request, toolsForLevel(session, await session.getLevel()), guide);
   }
   const workspaceId = request.workspaceId;
-  if (role === "sidecar" || request.purpose !== "interactive" || !workspaceId || !getRoles) return undefined;
+  const dispatchedBy = request.labels[LABELS.dispatchedBy];
+  if (role === "sidecar" || request.purpose !== "interactive" || !workspaceId) return undefined;
   const workspace = (await listWorkspaces(paseo)).find((row) => row.id === workspaceId && !row.archivingAt);
   if (!workspace) return undefined;
   const projectId = workspace.projectId;
@@ -72,20 +81,37 @@ export async function injectCanvasTools(
   const rel = relative(project.projectRootPath, request.cwd);
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
   const isSub = Boolean(request.labels["paseo.parent-agent-id"]);
-  const readRoles = () => getRoles(projectId);
-  if (!workerCardsAllowed(await readRoles(), isSub)) return undefined;
-  return appendCanvasTools(request, workerTools({ agentId: request.agentId, workspaceId, projectId, isSub, getRoles: readRoles }), WORKER_GUIDE);
-}
+  const injected: AgentToolDefinition[] = [];
+  const guides: string[] = [];
 
-const MASTER_GUIDE = `[InfiniPanel Master]
-整理前用 canvas_read 查看分区、已有卡片和未完成待办。复用已有卡片与分区，操作后简述改动。
-放入工作区的卡片会自动排在 agent 树右侧的独立卡片栏，默认坐标不会遮挡 agent 卡片。
-派发前确认目标工作区与任务范围，再使用 dispatch_task。按现有权限操作。`;
+  if (getRoles) {
+    const readRoles = () => getRoles(projectId);
+    if (workerCardsAllowed(await readRoles(), isSub)) {
+      injected.push(...workerTools({ agentId: request.agentId, workspaceId, projectId, isSub, getRoles: readRoles }));
+      guides.push(WORKER_GUIDE);
+    }
+  }
+  if (!isSub && dispatchedBy) {
+    injected.push(masterReportTool({ agentId: request.agentId, workspaceId, projectId, dispatchedBy }));
+    guides.push(DISPATCHED_MAIN_GUIDE);
+  }
+  if (!injected.length) return undefined;
+  let next = request;
+  for (const g of guides) {
+    next = appendCanvasTools(next, [], g);
+  }
+  return appendCanvasTools(next, injected, guides[0]);
+}
 
 const WORKER_GUIDE = `[InfiniPanel Workspace Cards]
 用 workspace_cards_read 查看本工作区的卡片和待办，创建前先查重。
 用 workspace_card_create 记录需要跟进的待办、笔记、链接或文件。
 用 workspace_card_update 补充进展，将已完成待办的 done 设为 true。`;
+
+const DISPATCHED_MAIN_GUIDE = `[InfiniPanel Domain Lead & Master Callback]
+你是本项目由 Master 派发至当前领域工作区的负责人（Domain Lead Main）：
+- 简单或强连贯任务由你直接完成，持续沉淀本领域上下文；若任务可拆分或需要并行调研/实现/验证，优先在当前会话内自行派生 Subagent 并行统筹，由你整合把关并避免同工作区内的文件写冲突。
+- 你的最终回复会在回合结束后自动汇总回传给 Master，无需额外操作；如长任务中途遇到卡点需要 Master 协调或希望提前汇报阶段进展，可调用 report_to_master。`;
 
 function appendCanvasTools(request: PluginSessionOpenRequest, tools: AgentToolDefinition[], guide: string): PluginSessionOpenRequest {
   const taken = new Set(request.tools.map((t) => t.name));

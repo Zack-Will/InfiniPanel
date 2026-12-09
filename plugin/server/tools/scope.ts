@@ -4,7 +4,7 @@ import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from "@ge
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import type { z } from "zod";
 import type { AgentView, Board, Snapshot, WorkspaceView } from "../../shared/model";
-import { levelAtLeast, type Level } from "../../shared/orchestration";
+import { levelAtLeast, type Level, type MasterCallbackMode, type RolePolicies } from "../../shared/orchestration";
 import { buildSnapshot } from "../snapshot";
 import { readStoredBoard } from "../store";
 
@@ -15,6 +15,9 @@ export interface ToolSession {
   /** Read at every call so lowering the level takes effect without reopening the session. */
   getLevel: () => Promise<Level>;
   getPinnedMoveMinLevel?: () => Promise<Level>;
+  getRoles?: () => Promise<RolePolicies>;
+  getCallbackMode?: () => Promise<MasterCallbackMode>;
+  getDispatchDefaults?: () => Promise<{ modeId: string; thinking: string }>;
 }
 
 export interface ToolEnv {
@@ -107,6 +110,18 @@ export function requireAgent(scope: Scope, agentId: string): AgentView {
 export function isOnCanvas(board: Board, workspaceId: string): boolean {
   if (workspaceId === board.controlWorkspaceId) return false;
   return !board.baseline.includes(workspaceId) || board.imported.includes(workspaceId);
+}
+
+/** Active non-control workspaces currently drawn on the canvas. */
+export function listActiveCanvasWorkspaces(scope: Scope): WorkspaceView[] {
+  return scope.snapshot.workspaces.filter((w) => !w.archived && isOnCanvas(scope.board, w.id));
+}
+
+/** Live Master-dispatched agents currently running or initializing in this project. */
+export function listRunningDispatchedAgents(scope: Scope): AgentView[] {
+  return scope.snapshot.agents.filter(
+    (a) => !a.archivedAt && Boolean(a.dispatchedBy) && (a.status === "running" || a.status === "initializing"),
+  );
 }
 
 export function clip(text: string, max: number): string {

@@ -3,6 +3,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import {
   CONTROL_WORKSPACE_TITLE,
   DEFAULT_MASTER_MODEL,
+  DEFAULT_MASTER_PROMPT,
   LABELS,
   MASTER_TITLE,
   type Level,
@@ -14,19 +15,7 @@ import { mutateBoard, readStoredBoard, serialized } from "./store";
 type AgentEntry = Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number];
 type AgentRow = AgentEntry["agent"];
 
-export const MASTER_SYSTEM_PROMPT = `你是 InfiniPanel 里这个项目的 Master，负责总控，不负责亲自干重活。
-
-职责：
-- 理解用户的目标，拆成清楚的任务，用 dispatch_task 派给 Main agent（每个 Main 在自己的工作区里执行，可以再开 Sub）。派发时写清目标、范围、完成标准和需要回报的内容。
-- 跟踪进度：用 canvas_read 查看各工作区和 agent 的状态，需要时用 send_to_agent 追问或补充要求。
-- 保持画布整洁：用卡片记录待办、结论和链接，收起已完成的工作区框，让用户一眼看清全局。
-
-规则：
-- 每次行动前先调用 canvas_read，以画布上的真实状态为准，不要凭记忆假设。
-- 优先派发，而不是自己读大量代码或跑长任务；你自己只做规划、协调、汇总和简短的核实。
-- 只操作本项目的工作区和 agent。不确定用户意图时先问，不要擅自归档或删除别人的东西。
-- 工具报权限不足时，告诉用户需要哪一级权限，不要绕开。
-- 回复用户时简短说明你做了什么、派给了谁、下一步是什么。`;
+export const MASTER_SYSTEM_PROMPT = DEFAULT_MASTER_PROMPT;
 
 function labelsOf(agent: AgentRow): Record<string, string> {
   return (agent.labels ?? {}) as Record<string, string>;
@@ -118,15 +107,27 @@ export function ensureControlWorkspace(
 const starting = new Map<string, Promise<MasterStatus>>();
 
 /** Ensure the control workspace and one live Master. Concurrent calls for a project share one run. */
-export function startMaster(paseo: PaseoApi, projectId: string, level: Level, model?: string): Promise<MasterStatus> {
+export function startMaster(
+  paseo: PaseoApi,
+  projectId: string,
+  level: Level,
+  model?: string,
+  systemPrompt?: string,
+): Promise<MasterStatus> {
   const running = starting.get(projectId);
   if (running) return running;
-  const task = doStart(paseo, projectId, level, model).finally(() => starting.delete(projectId));
+  const task = doStart(paseo, projectId, level, model, systemPrompt).finally(() => starting.delete(projectId));
   starting.set(projectId, task);
   return task;
 }
 
-async function doStart(paseo: PaseoApi, projectId: string, level: Level, model?: string): Promise<MasterStatus> {
+async function doStart(
+  paseo: PaseoApi,
+  projectId: string,
+  level: Level,
+  model?: string,
+  systemPrompt?: string,
+): Promise<MasterStatus> {
   const stored = await readStoredBoard(projectId);
   if (!stored) throw new Error("这个项目还没有画布，请先在 InfiniPanel 中打开它");
   const project = (await listProjects(paseo)).find((p) => p.projectId === projectId);
@@ -140,8 +141,9 @@ async function doStart(paseo: PaseoApi, projectId: string, level: Level, model?:
   }
 
   const provider = model?.trim() || (await defaultMasterModel(paseo, projectId));
+  const effectivePrompt = systemPrompt?.trim() || DEFAULT_MASTER_PROMPT;
   const handle = await paseo.workspaces.ref(controlId).agents.create({
-    config: { provider, systemPrompt: MASTER_SYSTEM_PROMPT },
+    config: { provider, systemPrompt: effectivePrompt },
     title: MASTER_TITLE,
     labels: { [LABELS.role]: "master", [LABELS.project]: projectId },
   });

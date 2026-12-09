@@ -34,6 +34,7 @@ import {
   type Section,
 } from "../shared/model";
 import { CARD_GAP, arrangeWorkspaceCardPositions, nextCardSlot } from "../shared/card-layout";
+import { paletteFromThemeColors } from "../shared/canvas-render";
 import { createHoverPreviewController, type ChatDrawerState } from "../shared/hover-preview";
 import { computeImageCardSize } from "../shared/images";
 import { stripMarkdown, toggleMarkdownTaskLine } from "../shared/markdown";
@@ -42,6 +43,8 @@ import { collectTodos } from "../shared/todos";
 import { AgentChatDrawer } from "./chat-drawer";
 import { CanvasContextMenu, type ContextMenuEntry, type ContextMenuHeader } from "./context-menu";
 import { ArchiveView, BandLabelView, CardView, ControlZone, RegionView, SectionView, VisualLinksLayer } from "./elements";
+import { ExportSnapshotModal, type ExportTargetPreset } from "./export-modal";
+import { PacketOverlayLayer } from "./packet-layer";
 import {
   AgentChangeToast,
   CompactBottomBar,
@@ -220,6 +223,14 @@ export function createBoardScreen(
     const [viewMode, setViewMode] = useState<"canvas" | "outline">("canvas");
     const [toolMode, setToolMode] = useState<CanvasToolMode>("pan");
     const [focusWsId, setFocusWsId] = useState<string | null>(null);
+    const [hoveredWireTarget, setHoveredWireTarget] = useState<string | null>(null);
+    const [activePacketLinkIds, setActivePacketLinkIds] = useState<string[]>([]);
+    const onWireTargetHover = useCallback((targetId: string, hovered: boolean) => {
+      setHoveredWireTarget((cur) => (hovered ? targetId : cur === targetId ? null : cur));
+    }, []);
+    const onControlWireHover = useCallback((hovered: boolean) => {
+      setHoveredWireTarget((cur) => (hovered ? "control" : cur === "control" ? null : cur));
+    }, []);
     const [chatDrawer, setChatDrawer] = useState<ChatDrawerState | null>(null);
     const hoverPreviewRef = useRef<ReturnType<typeof createHoverPreviewController> | null>(null);
     const chatAgentId = chatDrawer?.agentId ?? null;
@@ -228,7 +239,8 @@ export function createBoardScreen(
     const [scale, setScale] = useState(0.85);
     const [viewState, setViewState] = useState<ViewState>({ x: 40, y: 88, scale: 0.85 });
     const [minimapOpen, setMinimapOpen] = useState(false);
-    const [showWires, setShowWires] = useState(false);
+    const [showWires, setShowWires] = useState(true);
+    const [livePackets, setLivePackets] = useState<NonNullable<BoardEvent["packet"]>[]>([]);
 
     // Selection, multi-select & Freeform custom connector states
     const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
@@ -255,6 +267,7 @@ export function createBoardScreen(
     const [contextMenu, setContextMenu] = useState<{ screen: Point; world: Point; target: CanvasHitTarget } | null>(null);
     const [compactAddOpen, setCompactAddOpen] = useState(false);
     const [compactOrganizeOpen, setCompactOrganizeOpen] = useState(false);
+    const [exportTarget, setExportTarget] = useState<ExportTargetPreset | null>(null);
     const [lightboxCardId, setLightboxCardId] = useState<string | null>(null);
     const [dialog, setDialog] = useState<Dialog>({ kind: "none" });
 
@@ -313,6 +326,11 @@ export function createBoardScreen(
 
     const handleRealtimeEvent = useCallback(
       (event: BoardEvent) => {
+        if (event.kind === "packet" && event.packet) {
+          const pkt = event.packet;
+          setLivePackets((prev) => [...prev.slice(-24), pkt]);
+          return;
+        }
         if (event.kind === "board" || event.kind === "inbox" || event.kind === "sidecar" || event.kind === "snapshot") {
           refreshOrchestration();
         }
@@ -320,7 +338,19 @@ export function createBoardScreen(
       [refreshOrchestration],
     );
 
-    const state = useBoard(projectId, handleRealtimeEvent);
+    const getLiveCaptureContext = useCallback(() => {
+      if (viewMode !== "canvas") return null;
+      const worldNode = viewport.current?.worldNode() ?? null;
+      if (!worldNode) return null;
+      return {
+        worldNode,
+        backgroundColor: c.surface0,
+        dotColor: withAlpha(c.foregroundMuted, 0.24),
+        palette: paletteFromThemeColors(theme.colors),
+      };
+    }, [viewMode, c.surface0, c.foregroundMuted, theme.colors]);
+
+    const state = useBoard(projectId, handleRealtimeEvent, getLiveCaptureContext);
     const { board, snapshot, error, update, undo, revert, revertBatch, refresh } = state;
 
     const [expandedArchivedWs, setExpandedArchivedWs] = useState<Set<string>>(() => new Set());
@@ -569,6 +599,20 @@ export function createBoardScreen(
         .catch((e: unknown) => {
           setMasterBusy(false);
           toast.error(L(`Organize failed: ${e instanceof Error ? e.message : String(e)}`, `整理失败：${e instanceof Error ? e.message : String(e)}`));
+        });
+    }, [projectId, organizeMaster, toast, refreshOrchestration, L]);
+
+    const onMasterRealign = useCallback(() => {
+      setMasterBusy(true);
+      organizeMaster({ projectId, mode: "realign" })
+        .then((res) => {
+          setMasterBusy(false);
+          toast.show(res.message, { variant: res.accepted ? "success" : "info" });
+          refreshOrchestration();
+        })
+        .catch((e: unknown) => {
+          setMasterBusy(false);
+          toast.error(L(`Realign failed: ${e instanceof Error ? e.message : String(e)}`, `纠偏推送失败：${e instanceof Error ? e.message : String(e)}`));
         });
     }, [projectId, organizeMaster, toast, refreshOrchestration, L]);
 
@@ -1944,6 +1988,13 @@ export function createBoardScreen(
             },
           });
         }
+        items.push({
+          kind: "item",
+          id: "snapshot-ws",
+          icon: "Image",
+          label: L("Snapshot this workspace", "截图此工作区"),
+          onPress: () => setExportTarget({ scope: "workspace", workspaceId: ws.id }),
+        });
         return {
           header: {
             icon: "Folder",
@@ -1974,6 +2025,13 @@ export function createBoardScreen(
             icon: secLayout.collapsed ? "ChevronRight" : "ChevronDown",
             label: secLayout.collapsed ? L("Expand section", "展开分区") : L("Collapse section", "收起分区"),
             onPress: () => toggleSection(sec.id),
+          },
+          {
+            kind: "item",
+            id: "snapshot-sec",
+            icon: "Image",
+            label: L("Snapshot this section", "截图此分区"),
+            onPress: () => setExportTarget({ scope: "section", sectionId: sec.id }),
           },
           { kind: "divider", id: "div-dissolve" },
           {
@@ -2010,6 +2068,14 @@ export function createBoardScreen(
             onPress: () => (hasMaster ? openAgentDrawer(master!.agentId!) : onStartMaster()),
           },
           { kind: "item", id: "dispatch", icon: "Send", label: L("Dispatch new task", "派发新任务"), onPress: () => openDispatch() },
+          {
+            kind: "item",
+            id: "realign",
+            icon: "Wand2",
+            label: masterBusy ? L("Syncing playbook…", "正在推送纠偏…") : L("Sync playbook & realign canvas", "同步新规范并纠偏画布"),
+            disabled: masterBusy,
+            onPress: onMasterRealign,
+          },
           {
             kind: "item",
             id: "patrol",
@@ -2088,6 +2154,14 @@ export function createBoardScreen(
           hint: wheelMode === "zoom" ? L("Zoom", "当前缩放") : L("Scroll", "当前滚动"),
           onPress: () => void setWheelMode(wheelMode === "zoom" ? "pan" : "zoom"),
         },
+        {
+          kind: "item",
+          id: "export-snapshot",
+          icon: "Image",
+          label: L("Export / Share canvas", "截图与分享画布"),
+          hint: "PNG / SVG",
+          onPress: () => setExportTarget({ scope: "overview" }),
+        },
         { kind: "item", id: "tidy", icon: "LayoutGrid", label: L("Tidy unlocked items", "整理全部未锁定项"), onPress: tidyAll },
       ];
       if (state.undoLabel) {
@@ -2161,11 +2235,30 @@ export function createBoardScreen(
                   links={visualLinks}
                   theme={theme}
                   selectedConnectorId={selectedConnectorId}
+                  hoveredWireTarget={hoveredWireTarget}
+                  activePacketLinkIds={activePacketLinkIds}
                   onSelectConnector={(id) => {
                     clearAllSelections();
                     setSelectedConnectorId(id);
                   }}
                   onDeleteConnector={deleteConnector}
+                />
+
+                <PacketOverlayLayer
+                  theme={theme}
+                  layout={layout}
+                  links={visualLinks}
+                  incomingPackets={livePackets}
+                  showWires={showWires}
+                  onActiveLinkIdsChange={setActivePacketLinkIds}
+                  getViewportWorldRect={() => {
+                    const vp = viewport.current;
+                    if (!vp) return null;
+                    const sz = vp.viewportSize();
+                    const v = vp.getView();
+                    if (sz.w <= 10 || sz.h <= 10 || v.scale <= 0) return null;
+                    return { x: -v.x / v.scale, y: -v.y / v.scale, w: sz.w / v.scale, h: sz.h / v.scale };
+                  }}
                 />
 
                 {layout.sections.map((sec) => (
@@ -2178,6 +2271,7 @@ export function createBoardScreen(
                     onToggleLock={toggleLockSection}
                     onEdit={editSection}
                     onDrop={onDrop}
+                    onWireHoverChange={onWireTargetHover}
                   />
                 ))}
 
@@ -2242,6 +2336,7 @@ export function createBoardScreen(
                     onAgentHoverChange={onAgentHoverChange}
                     onToggleArchivedSessions={toggleWorkspaceArchivedSessions}
                     onFocusCompact={hostLayout.compact ? (wsId) => setFocusWsId(wsId) : undefined}
+                    onWireHoverChange={onWireTargetHover}
                   />
                 ))}
 
@@ -2323,6 +2418,7 @@ export function createBoardScreen(
                   }}
                   onJumpNeeds={jumpToNeeds}
                   onContextMenu={onControlContextMenu}
+                  onWireHoverChange={onControlWireHover}
                 />
               </Viewport>
             ) : (
@@ -2448,7 +2544,9 @@ export function createBoardScreen(
                 onToggleShowArchived={() => update((b) => ({ ...b, showArchived: !b.showArchived }))}
                 onToggleWires={() => setShowWires((v) => !v)}
                 onOpenImport={() => setWizardOpen(true)}
+                onOpenExport={() => setExportTarget({ scope: "overview" })}
                 onMasterOrganize={onMasterOrganize}
+                onMasterRealign={onMasterRealign}
                 onRequestReset={() => setDialog({ kind: "reset" })}
               />
             ) : null}
@@ -2679,6 +2777,8 @@ export function createBoardScreen(
           onClose={() => setSettingsOpen(false)}
           onChanged={refreshOrchestration}
           onOpenGlobalSettings={openGlobalSettings}
+          onRealignMaster={onMasterRealign}
+          masterBusy={masterBusy}
         />
 
         {/* Import Wizard */}
@@ -2697,6 +2797,29 @@ export function createBoardScreen(
             toast.show(L(`Imported ${count} workspace${count === 1 ? "" : "s"} (undoable)`, `已导入 ${count} 个工作区，可随时撤销`), { variant: "success" });
             setTimeout(() => viewport.current?.fit(computeLayout(next, snapshot).bounds), 80);
           }}
+        />
+
+        {/* Export & Share Canvas Snapshot Modal */}
+        <ExportSnapshotModal
+          open={Boolean(exportTarget)}
+          onClose={() => setExportTarget(null)}
+          theme={theme}
+          projectId={projectId}
+          projectName={snapshot.project?.name ?? L("Project", "项目")}
+          board={board}
+          snapshot={snapshot}
+          layout={layout}
+          showWires={showWires}
+          currentViewWorldRect={(() => {
+            const vp = viewport.current;
+            if (!vp) return null;
+            const sz = vp.viewportSize();
+            const v = vp.getView();
+            if (sz.w <= 10 || sz.h <= 10 || v.scale <= 0) return null;
+            return { x: -v.x / v.scale, y: -v.y / v.scale, w: sz.w / v.scale, h: sz.h / v.scale };
+          })()}
+          getWorldNode={() => (viewMode === "canvas" ? viewport.current?.worldNode() ?? null : null)}
+          initialTarget={exportTarget}
         />
 
         {/* Compact Add Sheet */}
@@ -2759,6 +2882,7 @@ export function createBoardScreen(
               ...(tray.length
                 ? [{ label: L(`Import existing workspaces (${tray.length})`, `导入已有工作区 (${tray.length})`), hint: L("From project", "从项目导入"), run: () => setWizardOpen(true) }]
                 : []),
+              { label: L("Export / Share snapshot", "截图与分享画布"), hint: "PNG / SVG", run: () => setExportTarget({ scope: "overview" }) },
               { label: L("Ask Master to organize by topic", "让 Master 按主题整理"), hint: L("Batch undoable", "可整批撤销"), run: onMasterOrganize },
               { label: L("Reset all layouts", "重置全部布局"), hint: L("Confirmation required", "需确认"), danger: true, run: () => setDialog({ kind: "reset" }) },
             ].map((opt) => (

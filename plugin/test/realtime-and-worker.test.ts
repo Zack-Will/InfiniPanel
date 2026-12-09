@@ -88,8 +88,12 @@ test("project event isolation and subscription cleanup on abort and unload", asy
   await hooks.get("workspace.create.after")!({ workspace: { projectId } }, ctx);
   await hooks.get("workspace.archive.after")!({ workspace: { projectId } }, ctx);
   assert.deepEqual(events.map((event) => event.kind), [
-    "snapshot", "snapshot", "snapshot", "snapshot", "inbox", "snapshot", "inbox", "snapshot", "snapshot", "snapshot",
+    "snapshot", "snapshot", "packet", "snapshot", "packet", "snapshot", "inbox", "packet", "snapshot", "inbox", "snapshot", "snapshot", "snapshot",
   ]);
+  assert.deepEqual(
+    events.filter((event) => event.kind === "packet").map((event) => event.packet?.kind),
+    ["external_in", "external_out", "permission"],
+  );
 
   events.length = 0;
   const saved = await saveBoard(projectId, initial.revision, { ...initial.board, collapseDone: true }, "折叠");

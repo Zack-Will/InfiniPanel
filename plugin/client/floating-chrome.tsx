@@ -477,7 +477,9 @@ export function OrganizeMenu({
   onToggleShowArchived,
   onToggleWires,
   onOpenImport,
+  onOpenExport,
   onMasterOrganize,
+  onMasterRealign,
   onRequestReset,
 }: {
   theme: PluginTheme;
@@ -492,7 +494,9 @@ export function OrganizeMenu({
   onToggleShowArchived(): void;
   onToggleWires(): void;
   onOpenImport(): void;
+  onOpenExport?(): void;
   onMasterOrganize(): void;
+  onMasterRealign?(): void;
   onRequestReset(): void;
 }) {
   const { L } = useLang();
@@ -579,6 +583,7 @@ export function OrganizeMenu({
         false,
         trayCount === 0,
       )}
+      {onOpenExport ? row("Image", L("Export / Share snapshot", "截图与分享画布"), "PNG / SVG", onOpenExport) : null}
       <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
       {row(
         "Wand2",
@@ -588,6 +593,16 @@ export function OrganizeMenu({
         false,
         masterBusy,
       )}
+      {onMasterRealign
+        ? row(
+            "Compass",
+            L("Sync playbook & realign", "同步新规范并纠偏画布"),
+            masterBusy ? L("Running…", "执行中…") : L("Realign", "热注入"),
+            onMasterRealign,
+            false,
+            masterBusy,
+          )
+        : null}
       <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4, marginHorizontal: 6 }} />
       {row("RotateCcw", L("Reset all layouts", "重置全部布局"), L("Incl. control", "含控制区"), onRequestReset, true)}
     </View>

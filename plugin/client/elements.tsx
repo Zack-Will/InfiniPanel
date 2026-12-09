@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState } from "react";
 import { Animated, Image, Platform, Pressable, Text, View } from "react-native";
+import { buildRoundedSvgPath, orthogonalWirePoints, samplePolyline } from "../shared/canvas-activity";
 import type { SidecarStatus } from "../shared/contracts";
 import { IMAGE_CARD_CHROME_H, IMAGE_CARD_PAD_X } from "../shared/images";
 import { stripMarkdown, toggleMarkdownTaskLine } from "../shared/markdown";
@@ -31,7 +32,7 @@ import {
 } from "./layout";
 import { CARD_COLORS, cardSwatch, chromeSurface, withAlpha } from "./theme-tokens";
 import { useDraggable, useRegionDragOffset, type ZoomLevel } from "./viewport";
-import { attachWebContextMenu, attachWebHover, webBottomFade, webCursor, webGlass, webNoDrag, webShadow, webTransition } from "./web";
+import { WebSvgLinksLayer, attachWebContextMenu, attachWebHover, webBottomFade, webCursor, webGlass, webNoDrag, webShadow, webTransition, type RenderedSvgWire } from "./web";
 
 export { Dot } from "./agent-card";
 
@@ -205,151 +206,234 @@ function TreeEdges({
   );
 }
 
-// ---------- Visual connection wires (pure RN orthogonal segments, cross-platform) ----------
+// ---------- Visual connection wires (PCB gutter-bus rounded SVG on Web, multi-segment fallback on Native) ----------
+
+function wirePointsOf(link: VisualLink): Point[] {
+  if (link.points && link.points.length >= 2) return link.points;
+  return orthogonalWirePoints(link.from, link.to);
+}
+
+function pointsBounds(points: readonly Point[]): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
 
 export const VisualLinksLayer = memo(function VisualLinksLayer({
   links,
   theme,
   selectedConnectorId,
+  hoveredWireTarget,
+  activePacketLinkIds,
   onSelectConnector,
   onDeleteConnector,
 }: {
   links: VisualLink[];
   theme: PluginTheme;
   selectedConnectorId?: string | null;
+  /** `"control"` highlights all Master wires; a workspaceId or sectionId highlights its specific bus route. */
+  hoveredWireTarget?: string | null;
+  /** Link IDs currently carrying an in-flight Packet envelope (transiently illuminated). */
+  activePacketLinkIds?: readonly string[];
   onSelectConnector?(connectorId: string): void;
   onDeleteConnector?(connectorId: string): void;
 }) {
   const { L } = useLang();
   if (!links.length) return null;
   const c = theme.colors;
+  const activePacketSet = activePacketLinkIds?.length ? new Set(activePacketLinkIds) : null;
+  const isWeb = Platform.OS === "web";
+
+  const prepared = links.map((link) => {
+    const pts = wirePointsOf(link);
+    const isCustom = link.kind === "custom";
+    const isDispatch = link.kind === "dispatch";
+    const isSelected = Boolean(link.connectorId && selectedConnectorId === link.connectorId);
+    const isHovered =
+      isDispatch &&
+      Boolean(
+        hoveredWireTarget === "control" ||
+          (link.workspaceId && hoveredWireTarget === link.workspaceId) ||
+          (link.sectionId && hoveredWireTarget === link.sectionId),
+      );
+    const hasFlyingPacket = Boolean(activePacketSet?.has(link.id));
+    const isAlert = isDispatch && (link.tone === "need" || link.tone === "fail");
+    const isBrightDispatch = isDispatch && (Boolean(link.active) || isAlert || isHovered || hasFlyingPacket);
+
+    const baseColor = isSelected
+      ? c.accent
+      : isCustom
+        ? c.accent
+        : isDispatch
+          ? link.tone === "need"
+            ? c.statusWarning
+            : link.tone === "fail"
+              ? c.statusDanger
+              : c.accent
+          : c.statusWarning;
+
+    const opacity = isSelected
+      ? 0.96
+      : isCustom
+        ? 0.8
+        : isDispatch
+          ? isBrightDispatch
+            ? isHovered || hasFlyingPacket
+              ? 0.92
+              : 0.84
+            : 0.21
+          : 0.82;
+
+    const strokeWidth = isSelected ? 2.5 : isCustom ? 2 : isBrightDispatch ? 1.85 : 1.3;
+    const dashArray = isCustom ? undefined : isDispatch ? (isBrightDispatch ? "7,4" : "5,5") : "3,4";
+    const mid = samplePolyline(pts, 0.5);
+
+    const svgWire: RenderedSvgWire = {
+      id: link.id,
+      d: buildRoundedSvgPath(pts, 10),
+      stroke: baseColor,
+      strokeWidth,
+      dashArray,
+      opacity,
+      mutedGroup: isDispatch && !isBrightDispatch,
+      from: pts[0],
+      to: pts[pts.length - 1],
+      bounds: pointsBounds(pts),
+      dotRadius: isBrightDispatch || isCustom ? 3.5 : 2.6,
+      haloColor: isBrightDispatch && (Boolean(link.active) || isHovered || hasFlyingPacket) ? baseColor : undefined,
+      showSourcePort: isDispatch,
+    };
+
+    return {
+      link,
+      pts,
+      mid,
+      isCustom,
+      isSelected,
+      stroke: withAlpha(baseColor, opacity),
+      strokeWidth,
+      styleType: (isCustom ? "solid" : isDispatch ? "dashed" : "dotted") as "solid" | "dashed" | "dotted",
+      svgWire,
+    };
+  });
+
   return (
-    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, overflow: "visible", zIndex: 4 }}>
-      {links.map((link) => {
-        const isCustom = link.kind === "custom";
-        const isSelected = Boolean(link.connectorId && selectedConnectorId === link.connectorId);
-        const stroke = isSelected
-          ? c.accent
-          : isCustom
-            ? withAlpha(c.accent, 0.78)
-            : link.kind === "dispatch"
-              ? withAlpha(c.accent, 0.55)
-              : withAlpha(c.statusWarning, 0.8);
-        const midX = (link.from.x + link.to.x) / 2;
-        const midY = (link.from.y + link.to.y) / 2;
-        const minY = Math.min(link.from.y, link.to.y);
-        const dy = Math.abs(link.to.y - link.from.y);
-        const x1 = Math.min(link.from.x, midX);
-        const w1 = Math.abs(midX - link.from.x);
-        const x2 = Math.min(midX, link.to.x);
-        const w2 = Math.abs(link.to.x - midX);
-        const styleType = isCustom ? "solid" : link.kind === "dispatch" ? "dashed" : "dotted";
-        const lineW = isSelected ? 2.5 : isCustom ? 2 : 1.5;
-        return (
-          <View key={link.id} pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0 }}>
-            {w1 > 1 ? (
-              <View
-                pointerEvents="none"
-                style={{
-                  position: "absolute",
-                  left: x1,
-                  top: link.from.y,
-                  width: w1,
-                  height: 0,
-                  borderTopWidth: lineW,
-                  borderStyle: styleType,
-                  borderColor: stroke,
-                }}
-              />
-            ) : null}
-            {dy > 1 ? (
-              <View
-                pointerEvents="none"
-                style={{
-                  position: "absolute",
-                  left: midX,
-                  top: minY,
-                  width: 0,
-                  height: dy,
-                  borderLeftWidth: lineW,
-                  borderStyle: styleType,
-                  borderColor: stroke,
-                }}
-              />
-            ) : null}
-            {w2 > 1 ? (
-              <View
-                pointerEvents="none"
-                style={{
-                  position: "absolute",
-                  left: x2,
-                  top: link.to.y,
-                  width: w2,
-                  height: 0,
-                  borderTopWidth: lineW,
-                  borderStyle: styleType,
-                  borderColor: stroke,
-                }}
-              />
-            ) : null}
+    <View pointerEvents="box-none" style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, overflow: "visible", zIndex: 1 }}>
+      {isWeb ? (
+        <WebSvgLinksLayer wires={prepared.map((item) => item.svgWire)} />
+      ) : (
+        prepared.map(({ link, pts, stroke, strokeWidth, styleType }) => (
+          <View key={link.id} pointerEvents="none" style={{ position: "absolute", left: 0, top: 0 }}>
+            {pts.slice(0, -1).map((a, idx) => {
+              const b = pts[idx + 1];
+              const dx = Math.abs(b.x - a.x);
+              const dy = Math.abs(b.y - a.y);
+              if (dx >= dy && dx > 0.5) {
+                return (
+                  <View
+                    key={idx}
+                    style={{
+                      position: "absolute",
+                      left: Math.min(a.x, b.x),
+                      top: a.y,
+                      width: dx,
+                      height: 0,
+                      borderTopWidth: strokeWidth,
+                      borderStyle: styleType,
+                      borderColor: stroke,
+                    }}
+                  />
+                );
+              }
+              if (dy > 0.5) {
+                return (
+                  <View
+                    key={idx}
+                    style={{
+                      position: "absolute",
+                      left: a.x,
+                      top: Math.min(a.y, b.y),
+                      width: 0,
+                      height: dy,
+                      borderLeftWidth: strokeWidth,
+                      borderStyle: styleType,
+                      borderColor: stroke,
+                    }}
+                  />
+                );
+              }
+              return null;
+            })}
             <View
-              pointerEvents="none"
               style={{
                 position: "absolute",
-                left: link.to.x - 4,
-                top: link.to.y - 4,
-                width: 8,
-                height: 8,
-                borderRadius: 4,
+                left: pts[pts.length - 1].x - 3.5,
+                top: pts[pts.length - 1].y - 3.5,
+                width: 7,
+                height: 7,
+                borderRadius: 3.5,
                 backgroundColor: stroke,
               }}
             />
-            {isCustom && link.connectorId ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={link.label ? L(`Connector: ${link.label}`, `连线：${link.label}`) : L("Select or delete connector", "选中或删除连线")}
-                onPress={(e) => {
-                  (e as { stopPropagation?: () => void }).stopPropagation?.();
-                  if (isSelected) onDeleteConnector?.(link.connectorId!);
-                  else onSelectConnector?.(link.connectorId!);
-                }}
-                style={[
-                  {
-                    position: "absolute",
-                    left: midX - (link.label || isSelected ? 34 : 9),
-                    top: midY - 11,
-                    minWidth: 18,
-                    height: 22,
-                    paddingHorizontal: link.label || isSelected ? 7 : 0,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: isSelected ? c.statusDanger : stroke,
-                    backgroundColor: isSelected ? withAlpha(c.statusDanger, 0.16) : c.surface0,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 4,
-                  },
-                  webCursor("pointer"),
-                ]}
-              >
-                {isSelected ? (
-                  <>
-                    <Icon name="Trash2" size={11} color={c.statusDanger} />
-                    <Text style={{ color: c.statusDanger, fontSize: 10.5, fontWeight: "600" }}>{L("Unlink", "删连线")}</Text>
-                  </>
-                ) : link.label ? (
-                  <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
-                    {link.label}
-                  </Text>
-                ) : (
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: stroke }} />
-                )}
-              </Pressable>
-            ) : null}
           </View>
-        );
-      })}
+        ))
+      )}
+
+      {/* Interactive custom-connector pills stay clickable above the wire paths */}
+      {prepared.map(({ link, mid, isCustom, isSelected, stroke }) =>
+        isCustom && link.connectorId ? (
+          <Pressable
+            key={`pill:${link.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={link.label ? L(`Connector: ${link.label}`, `连线：${link.label}`) : L("Select or delete connector", "选中或删除连线")}
+            onPress={(e) => {
+              (e as { stopPropagation?: () => void }).stopPropagation?.();
+              if (isSelected) onDeleteConnector?.(link.connectorId!);
+              else onSelectConnector?.(link.connectorId!);
+            }}
+            style={[
+              {
+                position: "absolute",
+                left: mid.x - (link.label || isSelected ? 34 : 9),
+                top: mid.y - 11,
+                minWidth: 18,
+                height: 22,
+                paddingHorizontal: link.label || isSelected ? 7 : 0,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: isSelected ? c.statusDanger : stroke,
+                backgroundColor: isSelected ? withAlpha(c.statusDanger, 0.16) : c.surface0,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 4,
+              },
+              webCursor("pointer"),
+            ]}
+          >
+            {isSelected ? (
+              <>
+                <Icon name="Trash2" size={11} color={c.statusDanger} />
+                <Text style={{ color: c.statusDanger, fontSize: 10.5, fontWeight: "600" }}>{L("Unlink", "删连线")}</Text>
+              </>
+            ) : link.label ? (
+              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 10.5 }}>
+                {link.label}
+              </Text>
+            ) : (
+              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: stroke }} />
+            )}
+          </Pressable>
+        ) : null,
+      )}
     </View>
   );
 });
@@ -364,6 +448,7 @@ export const SectionView = memo(function SectionView({
   onToggleLock,
   onEdit,
   onDrop,
+  onWireHoverChange,
 }: {
   layout: SectionLayout;
   theme: PluginTheme;
@@ -372,6 +457,7 @@ export const SectionView = memo(function SectionView({
   onToggleLock?(sectionId: string): void;
   onEdit(sectionId: string): void;
   onDrop(key: string, delta: Point): void;
+  onWireHoverChange?(sectionId: string, hovered: boolean): void;
 }) {
   const c = theme.colors;
   const { L } = useLang();
@@ -380,6 +466,16 @@ export const SectionView = memo(function SectionView({
   const swatch = cardSwatch(theme, section.color ?? "default");
   const alert = Boolean(layout.tones.need || layout.tones.fail);
   const borderColor = alert ? c.statusWarning : section.color && section.color !== "default" ? swatch.border : withAlpha(c.foregroundMuted, 0.55);
+  const collapsedRef = useRef<View | null>(null);
+  const onWireHoverRef = useRef(onWireHoverChange);
+  onWireHoverRef.current = onWireHoverChange;
+  const hasWireHover = Boolean(onWireHoverChange);
+
+  useEffect(() => {
+    if (!layout.collapsed || !hasWireHover) return;
+    return attachWebHover(collapsedRef.current, (over) => onWireHoverRef.current?.(section.id, over), { ignoreWhilePressed: true });
+  }, [layout.collapsed, section.id, hasWireHover]);
+
   const drag = useDraggable({
     enabled: !isLocked,
     onTap: () => onToggle(section.id),
@@ -392,6 +488,8 @@ export const SectionView = memo(function SectionView({
   if (layout.collapsed) {
     return (
       <Animated.View
+        ref={collapsedRef}
+        testID={`infinipanel-section-${section.id}`}
         {...drag.panHandlers}
         style={[
           {
@@ -409,7 +507,7 @@ export const SectionView = memo(function SectionView({
             alignItems: "center",
             gap: 10,
             paddingHorizontal: 18,
-            zIndex: drag.dragging ? 18 : 1,
+            zIndex: drag.dragging ? 18 : 2,
             transform: drag.offset.getTranslateTransform(),
           },
           webShadow("sm"),
@@ -452,6 +550,7 @@ export const SectionView = memo(function SectionView({
 
   return (
     <Animated.View
+      testID={`infinipanel-section-${section.id}`}
       pointerEvents="box-none"
       style={{
         position: "absolute",
@@ -545,6 +644,7 @@ export const RegionView = memo(function RegionView({
   onAgentHoverChange,
   onToggleArchivedSessions,
   onFocusCompact,
+  onWireHoverChange,
 }: {
   region: RegionLayout;
   theme: PluginTheme;
@@ -574,6 +674,7 @@ export const RegionView = memo(function RegionView({
   onAgentHoverChange?(agentId: string, hovered: boolean): void;
   onToggleArchivedSessions?(workspaceId: string): void;
   onFocusCompact?(workspaceId: string): void;
+  onWireHoverChange?(workspaceId: string, hovered: boolean): void;
 }) {
   const c = theme.colors;
   const { isZh, L } = useLang();
@@ -585,6 +686,15 @@ export const RegionView = memo(function RegionView({
   const [draggingSubtree, setDraggingSubtree] = useState<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
   const draggingSubtreeRef = useRef<{ rootId: string; memberIds: ReadonlySet<string> } | null>(null);
   const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
+  const regionRootRef = useRef<View | null>(null);
+  const onWireHoverRef = useRef(onWireHoverChange);
+  onWireHoverRef.current = onWireHoverChange;
+  const hasWireHover = Boolean(onWireHoverChange);
+
+  useEffect(() => {
+    if (!hasWireHover) return;
+    return attachWebHover(regionRootRef.current, (over) => onWireHoverRef.current?.(ws.id, over), { ignoreWhilePressed: true });
+  }, [ws.id, region.collapsed, hasWireHover]);
 
   const handleAgentDragChange = (agentId: string, active: boolean) => {
     if (active) {
@@ -645,6 +755,7 @@ export const RegionView = memo(function RegionView({
   if (region.collapsed) {
     return (
       <Animated.View
+        ref={regionRootRef}
         style={[
           {
             position: "absolute",
@@ -708,6 +819,7 @@ export const RegionView = memo(function RegionView({
 
   return (
     <Animated.View
+      ref={regionRootRef}
       pointerEvents="box-none"
       style={[
         {
@@ -1395,6 +1507,7 @@ export const CardView = memo(function CardView({
       {/* Apple Freeform contextual floating bar right above the selected card */}
       {selected && !multiSelected && !drag.dragging && !inlineEditing && zoom !== "far" ? (
         <View
+          testID="infinipanel-ui-chrome"
           style={[
             {
               position: "absolute",
@@ -1620,6 +1733,7 @@ export const CardView = memo(function CardView({
         </View>
 
         {/* Body */}
+        <View testID="infinipanel-redactable" style={{ gap: isImage ? 4 : 5, flex: inlineEditing ? 1 : undefined }}>
         {inlineEditing ? (
           <TextInput
             autoFocus
@@ -1761,6 +1875,7 @@ export const CardView = memo(function CardView({
             <Icon name="ArrowUpRight" size={12} color={c.accent} />
           </Pressable>
         ) : null}
+        </View>
           </View>
         </View>
 
@@ -1863,6 +1978,7 @@ export const ControlZone = memo(function ControlZone({
   onOpenReports,
   onJumpNeeds,
   onContextMenu,
+  onWireHoverChange,
 }: {
   rect: Rect & { pinned: boolean };
   theme: PluginTheme;
@@ -1886,6 +2002,7 @@ export const ControlZone = memo(function ControlZone({
   onOpenReports(): void;
   onJumpNeeds(): void;
   onContextMenu?(clientX: number, clientY: number): void;
+  onWireHoverChange?(hovered: boolean): void;
 }) {
   const c = theme.colors;
   const { isZh, L } = useLang();
@@ -1903,6 +2020,9 @@ export const ControlZone = memo(function ControlZone({
   const onHoverRef = useRef(onAgentHoverChange);
   onHoverRef.current = onAgentHoverChange;
   const hasHover = Boolean(onAgentHoverChange);
+  const onWireHoverRef = useRef(onWireHoverChange);
+  onWireHoverRef.current = onWireHoverChange;
+  const hasWireHover = Boolean(onWireHoverChange);
 
   useEffect(() => {
     if (!onContextMenuRef.current) return;
@@ -1914,6 +2034,11 @@ export const ControlZone = memo(function ControlZone({
   }, []);
 
   useEffect(() => {
+    if (!hasWireHover) return;
+    return attachWebHover(ctrlRef.current, (over) => onWireHoverRef.current?.(over), { ignoreWhilePressed: true });
+  }, [hasWireHover]);
+
+  useEffect(() => {
     if (!masterAgentId || !hasHover) return;
     return attachWebHover(masterCardRef.current, (over) => onHoverRef.current?.(masterAgentId, over), { ignoreWhilePressed: true });
   }, [masterAgentId, hasHover]);
@@ -1921,6 +2046,7 @@ export const ControlZone = memo(function ControlZone({
   return (
     <Animated.View
       ref={ctrlRef}
+      testID="infinipanel-control-zone"
       style={[
         {
           position: "absolute",

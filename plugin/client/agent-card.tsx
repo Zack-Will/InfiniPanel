@@ -300,6 +300,7 @@ export const AgentCard = memo(function AgentCard({
             <Dot theme={theme} tone={tone} />
           </View>
           <Text
+            testID="infinipanel-redactable"
             numberOfLines={main ? 2 : 1}
             style={{
               flex: 1,

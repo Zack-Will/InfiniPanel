@@ -1,14 +1,18 @@
 /// <reference types="node" />
 import { z } from "zod";
+import { SNAPSHOT_DETAILS, SNAPSHOT_SCOPES, SNAPSHOT_THEMES } from "../../shared/canvas-render";
 import { CARD_GAP, CARD_SIZE, estimateCardSize, nextCardSlot, type CardSizeInput } from "../../shared/card-layout";
 import type { AgentView, Board, Card, Point, Section } from "../../shared/model";
 import { CardColorSchema, CardKindSchema, PointSchema } from "../../shared/model";
-import { levelAtLeast } from "../../shared/orchestration";
+import { DEFAULT_ROLE_POLICIES, levelAtLeast } from "../../shared/orchestration";
+import { captureCanvasSnapshot } from "../canvas-snapshot";
 import { mutateBoard } from "../store";
 import {
   canvasTool,
   clip,
   isOnCanvas,
+  listActiveCanvasWorkspaces,
+  listRunningDispatchedAgents,
   loadScope,
   newId,
   requireAgent,
@@ -181,10 +185,23 @@ export async function readCanvas(env: ToolEnv, detail: "summary" | "cards" | "fu
     });
   }
 
+  const roles = (await session.getRoles?.()) ?? DEFAULT_ROLE_POLICIES;
+  const dispatchDefaults = (await session.getDispatchDefaults?.()) ?? { modeId: "", thinking: "" };
+  const activeWorkspaces = listActiveCanvasWorkspaces(scope).length;
+  const runningDispatchedAgents = listRunningDispatchedAgents(scope).length;
+
   return {
     project: snapshot.project ? { id: snapshot.project.id, name: snapshot.project.name, rootPath: snapshot.project.rootPath } : { id: session.projectId },
     you: { agentId: session.masterId, level: env.level },
     boardRevision: scope.revision,
+    limits: {
+      activeWorkspaces,
+      maxActiveWorkspaces: roles.maxActiveWorkspaces,
+      runningDispatchedAgents,
+      maxConcurrentDispatchedAgents: roles.maxConcurrentDispatchedAgents,
+      defaultDispatchModeId: dispatchDefaults.modeId || null,
+      defaultDispatchThinking: dispatchDefaults.thinking || null,
+    },
     control: {
       workspaceId: board.controlWorkspaceId,
       agents: (board.controlWorkspaceId ? byWorkspace.get(board.controlWorkspaceId) ?? [] : []).map(agentRow),
@@ -212,12 +229,52 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     level: "L0",
     title: "读取画布",
     description:
-      "读取本项目 InfiniPanel 画布的当前状态：项目信息、主题分区、各工作区框（id/名称/状态/是否收起/固定位置）、每个工作区里的 agent（id/标题/状态/角色/父 agent/是否需要介入）、卡片和最近 10 条画布改动记录。做任何操作前先调用它。detail=summary 只给结构和卡片数量；cards 附带全部卡片；full 再附带最近活跃的若干 agent 的最近几条对话（较慢）。workspaceId 可只看一个工作区。",
+      "读取本项目 InfiniPanel 画布的当前状态：项目信息、活跃工作区与并行派发配额（limits）、主题分区、各工作区框（id/名称/状态/是否收起/固定位置）、每个工作区里的 agent（id/标题/状态/角色/父 agent/是否需要介入）、卡片和最近 10 条画布改动记录。做任何操作前先调用它。detail=summary 只给结构和卡片数量；cards 附带全部卡片；full 再附带最近活跃的若干 agent 的最近几条对话（较慢）。workspaceId 可只看一个工作区。",
     input: z.object({
       detail: z.enum(["summary", "cards", "full"]).default("summary").describe("summary | cards | full"),
       workspaceId: z.string().optional().describe("只读取这个工作区"),
     }),
     run: (input, env) => readCanvas(env, input.detail, input.workspaceId),
+  });
+
+  const snapshotTool = canvasTool(session, {
+    name: "canvas_snapshot",
+    level: "L0",
+    title: "画布视觉快照与诊断",
+    description:
+      "捕获当前 InfiniPanel 画布的高清 PNG 截图并返回本地路径（imagePath）、编号→真实ID与矩形坐标的 legend 映射以及几何诊断（overlaps/outliers/crowdedWorkspaces）。前端窗口打开时直接对真实 UI 画布做所见即所得（WYSIWYG）捕获并叠加 [W1]/[S1]/[C1]/[CTRL] 编号角标、世界坐标尺与重叠红框；无前端窗口时自动回退至服务端无头矢量渲染（通过 captureMode 标明来源）。多模态模型可直接用图像/文件读取工具查看 imagePath，再按 legend 中的 ID 精准调整布局。scope 支持 overview/section/workspace/rect；render=false 仅返回几何诊断。",
+    input: z.object({
+      scope: z.enum(SNAPSHOT_SCOPES).default("overview").describe("overview | section | workspace | rect"),
+      sectionId: z.string().optional().describe("scope='section' 时的分区 ID"),
+      workspaceId: z.string().optional().describe("scope='workspace' 时的工作区 ID"),
+      rect: z
+        .object({
+          x: z.number(),
+          y: z.number(),
+          w: z.number().positive(),
+          h: z.number().positive(),
+        })
+        .optional()
+        .describe("scope='rect' 时的世界坐标矩形 { x, y, w, h }"),
+      annotate: z.boolean().default(true).describe("是否叠加 [W1]/[S1]/[C1] 编号角标、坐标标尺和重叠警示框（默认 true）"),
+      theme: z.enum(SNAPSHOT_THEMES).default("auto").describe("auto（默认，跟随实时 UI 主题）| dark | light"),
+      detail: z.enum(SNAPSHOT_DETAILS).default("standard").describe("low(1024px) | standard(1600px) | high(2200px)"),
+      showWires: z.boolean().default(true).describe("是否显示连线"),
+      render: z.boolean().default(true).describe("设为 false 时跳过图片渲染，仅快速返回 legend 与几何诊断"),
+    }),
+    run: async (input, env) => {
+      const scope = await loadScope(env.paseo, session.projectId);
+      if (input.scope === "workspace" && input.workspaceId) requireCanvasWorkspace(scope, input.workspaceId);
+      try {
+        const out = await captureCanvasSnapshot(
+          { projectId: session.projectId, board: scope.board, snapshot: scope.snapshot, revision: scope.revision },
+          input,
+        );
+        return out as unknown as Record<string, unknown>;
+      } catch (error) {
+        throw new ToolError(error instanceof Error ? error.message : String(error));
+      }
+    },
   });
 
   const create = canvasTool(session, {
@@ -478,5 +535,5 @@ export function canvasTools(session: ToolSession): CanvasTool[] {
     },
   });
 
-  return [read, create, update, remove, region, sectionCreate, sectionUpdate, sectionRemove];
+  return [read, snapshotTool, create, update, remove, region, sectionCreate, sectionUpdate, sectionRemove];
 }
