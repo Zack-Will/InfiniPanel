@@ -622,7 +622,7 @@ export function InfiniPanelSettingsScreen({ theme, layout }: PluginSurfaceProps)
               void commit({ ...values, sidecar: { ...values.sidecar, maxAgentsPerRun: a, maxTurnsPerAgent: t } });
             }}
           />
-          <SettingsRow label={L("Prompt template", "Prompt 模板")} hint={L("Supports {{todos}}, {{timelines}}, {{since}}, {{board}}", "支持 {{todos}}、{{timelines}}、{{since}}、{{board}}")}>
+          <SettingsRow label={L("Prompt template", "Prompt 模板")} hint={L("Supports {{todos}}, {{timelines}}, {{since}}, {{board}}, {{reported}}", "支持 {{todos}}、{{timelines}}、{{since}}、{{board}}、{{reported}}")}>
             <View style={{ width: "100%", gap: 6 }}>
               <TextInput
                 multiline

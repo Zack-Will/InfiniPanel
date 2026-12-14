@@ -48,6 +48,7 @@ export const SidecarFindingSchema = z.object({
   workspaceId: z.string().nullable().default(null),
   agentId: z.string().nullable().default(null),
   sourceLabel: z.string().nullable().default(null),
+  topicKey: z.string().nullable().optional(),
   createdCardId: z.string().nullable().default(null),
   createdAt: z.string(),
 });

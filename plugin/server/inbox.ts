@@ -3,6 +3,7 @@ import type { PaseoApi } from "@getpaseo/client";
 import { z } from "zod";
 import { InboxItemSchema, type InboxItem } from "../shared/contracts";
 import type { Board, Card, LogEntry } from "../shared/model";
+import { findDuplicateMatch, type SidecarTrackedItem } from "../shared/sidecar-dedup";
 import { emitProjectEvent } from "./events";
 import { findLiveMaster } from "./master";
 import { buildSnapshot } from "./snapshot";
@@ -203,6 +204,29 @@ export function todoForItem(board: Board, item: TodoOrigin, actor: string, sourc
     (normalize(card.title ?? "") === normalize(item.title) || normalize(card.text) === normalize(item.detail))
   ));
   if (existing) return existing;
+  if (source === "sidecar") {
+    const trackedTodos: SidecarTrackedItem[] = board.cards
+      .filter((card) => card.kind === "todo" && (card.workspaceId === workspaceId || card.workspaceId === null))
+      .map((card) => ({
+        id: card.id,
+        title: card.title?.trim() || card.text.slice(0, 80),
+        detail: card.text,
+        workspaceId: card.workspaceId,
+        agentId: card.agentId,
+        sourceKind: "board_card",
+        done: card.done,
+      }));
+    const dup = findDuplicateMatch(
+      { id: item.id, title: item.title, detail: item.detail, workspaceId, agentId: item.agentId },
+      trackedTodos,
+    );
+    if (dup) {
+      const matchedCard = board.cards.find(
+        (card) => card.kind === "todo" && (card.title?.trim() || card.text.slice(0, 80)) === dup.matchedTitle,
+      );
+      if (matchedCard) return matchedCard;
+    }
+  }
   const now = new Date().toISOString();
   return {
     id, kind: "todo", title: item.title, text: item.detail, url: null, color: "amber", done: false,

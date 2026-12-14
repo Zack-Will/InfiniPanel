@@ -2,7 +2,7 @@
 
 InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an infinite Freeform-style canvas alongside an outline view — bringing workspaces, Main/Sub agent trees, Markdown sticky notes, aggregated todos, embedded agent chat, Master orchestration, and Sidecar patrols onto one live board.
 
-> **Version:** `v0.5.0` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文 (instant in-plugin toggle)
+> **Version:** `v0.5.1` · **Requires:** Paseo `>= 0.20.0` (Web, Electron, iOS, Android) · **Languages:** English & 简体中文 (instant in-plugin toggle)
 
 ![InfiniPanel Canvas](plugin/assets/screenshot-canvas-en.png)
 
@@ -33,7 +33,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 - **Quick permission approvals**: Approve or deny pending agent permissions directly inside the chat drawer or unified Inbox.
 - **Unified Inbox & History**: Fixed-width tabs (`通知 / 历史 / 巡检报告`), read/unread sub-page filters, per-item & mark-all-read actions, and 25-second auto-batched agent mutations with single-step or batch undo.
 - **Master orchestration, auto-callback relay & Domain Lead collaboration**: Configurable Master permission levels (`L0`–`L4`), editable & per-project overridable **Master Architecture Playbook** (formalizing the Paseo-native `Master → 2–5 Domain Workspaces with resident Domain Lead Main → Subagent trees` workflow), hard configurable caps (`maxActiveWorkspaces`, `maxConcurrentDispatchedAgents`), reuse-first `dispatch_task` with `modeId`/`thinking` pass-through & defaults, one-click **Sync Playbook & Realign Canvas** (`realign`), server-side **Master Auto-Callback Relay** (4s burst coalescing, `all_done` batch barrier, immediate error flush, sibling progress context, non-interrupting queue delivery, and one-shot disarm), plus `report_to_master` and scoped workspace card tools (`workspace_cards_read`, `workspace_card_create`, `workspace_card_update`) for Main/Sub agents.
-- **Sidecar patrol engine**: Activity-debounced, scheduled, or manual project patrols with persisted reports, Inbox/Todo/Master/Webhook routing, and budget limits.
+- **Sidecar patrol engine with 4-layer deduplication**: Activity-debounced, scheduled, or manual project patrols with persisted reports, Inbox/Todo/Master/Webhook routing, budget limits, explicit already-reported exclusion lists, board-card echo suppression, CJK/ASCII semantic fuzzy deduplication, and independent per-agent timeline watermarks.
 - **Realtime subscriptions**: Board mutations, snapshots, Inbox updates, and Sidecar runs stream live via Paseo plugin subscriptions.
 
 ## Installation
@@ -41,7 +41,7 @@ InfiniPanel is a [Paseo](https://paseo.sh) plugin that gives every project an in
 Install directly from GitHub on any Paseo `>= 0.20.0` daemon:
 
 ```bash
-paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.5.0
+paseo plugin add git:Zack-Will/InfiniPanel:plugin --ref v0.5.1
 ```
 
 Or install from a local clone for development:
@@ -72,7 +72,7 @@ InfiniPanel/
 │   ├── client/              # Cross-platform React Native UI & official model SVGs
 │   ├── server/              # Persistence, realtime events, orchestration, sidecar, tools
 │   ├── shared/              # Zod contracts, layout/bus-routing, SVG renderer, activity trajectories, Markdown/Todo/image/vendor pure modules
-│   └── test/                # 17 unit test suites
+│   └── test/                # 18 unit test suites
 ├── skills/infinipanel/      # Agent skill for InfiniPanel workflows
 └── design/                  # Early UI wireframes
 ```

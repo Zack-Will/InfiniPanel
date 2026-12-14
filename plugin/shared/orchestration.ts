@@ -89,9 +89,8 @@ export const DEFAULT_MASTER_PROMPT = `你是 InfiniPanel 中本项目的 Master�
 - 遇到权限不足或配额触顶时，优先 send_to_agent 复用常驻 Lead Main / 等待在跑任务完成，或向用户说明情况，不要绕过限制。
 - 向用户汇报时简明交代：派给了哪个领域工作区/Lead、改了哪些分区/卡片、当前阻塞与下一步。`;
 
-export const DEFAULT_SIDECAR_PROMPT = `对照 {{todos}} 与 {{timelines}}，
-找出自 {{since}} 以来提过但未处理的事项，
-结合 {{board}} 去重，每项给出来源 agent。`;
+export const DEFAULT_SIDECAR_PROMPT = `仅从 {{timelines}} 自 {{since}} 以来的**新增对话**中，找出真正遗漏且尚未被记录的新事项，每项给出来源 agentId。
+注意：{{todos}}、{{board}} 与 {{reported}} 都是「已追踪/已报告的排除清单」——严禁把画布上已有的 done:false 卡片或历史已报告事项换词复述当成新发现！若某旧问题仅在对话中被顺带提及而无全新独立事项，直接忽略并返回空 findings。`;
 
 // ---------- Extended Role & Sidecar Settings (shared by client Settings UI and backend runner) ----------
 
